@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jparrill/auriga-cli/internal/perf"
+	. "github.com/onsi/gomega"
 	"github.com/spf13/viper"
 )
 
@@ -242,6 +243,53 @@ func TestBenchPort_FullCycle(t *testing.T) {
 	}
 	if result.Think.GenerationTokPerSec != 10.0 {
 		t.Errorf("When server reports 10 tok/s think gen, median got %.1f", result.Think.GenerationTokPerSec)
+	}
+}
+
+func TestBenchPortBackendLabel(t *testing.T) {
+	tests := []struct {
+		name    string
+		backend string
+		bin     string
+		want    string
+	}{
+		{"When vLLM runs natively, it should not label it as a container", "vllm", "/opt/vllm/bin/vllm", "vllm"},
+		{"When vLLM uses an adapter, it should retain the backend label", "vllm", "/opt/bin/vllm-serve", "vllm"},
+		{"When llama-server runs, it should retain the binary name", "", "/opt/bin/llama-server-strix-halo", "llama-server-strix-halo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			srv := newTestServer("test-model")
+			t.Cleanup(srv.Close)
+			viper.Set("profiles.test.backend", tt.backend)
+			viper.Set("profiles.test.bin", tt.bin)
+
+			result := benchPort(extractTestPort(t, srv), "test")
+
+			g.Expect(result.Error).To(BeEmpty())
+			g.Expect(result.Binary).To(Equal(tt.want))
+		})
+	}
+}
+
+func TestFmtTokSAvailability(t *testing.T) {
+	tests := []struct {
+		name string
+		rate float64
+		err  string
+		want string
+	}{
+		{"When prompt timing is unavailable, it should show a placeholder", 0, "", "-"},
+		{"When prompt timing is reported, it should show the measured rate", 30, "", "30.0 tok/s"},
+		{"When measurement fails, it should show an error instead of a placeholder", 0, "connection refused", "error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			NewWithT(t).Expect(fmtTokS(tt.rate, tt.err)).To(Equal(tt.want))
+		})
 	}
 }
 

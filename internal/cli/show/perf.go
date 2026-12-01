@@ -209,7 +209,7 @@ func benchPort(port int, profile string) perfResult {
 	specType := resolveSpecType(profile)
 	bin := filepath.Base(llamaserver.BinForProfile(profile))
 	if viper.GetString(profileKey+".backend") == "vllm" {
-		bin = "container"
+		bin = "vllm"
 	}
 	result := perfResult{Port: port, Profile: profile, ModelType: pType, SpecType: specType, Binary: bin}
 	if strata.IsProfile(profile) {
@@ -374,6 +374,9 @@ func resolveSpecType(profile string) string {
 func fmtTokS(tokPerSec float64, err string) string {
 	if err != "" {
 		return "error"
+	}
+	if tokPerSec <= 0 {
+		return "-"
 	}
 	return fmt.Sprintf("%.1f tok/s", tokPerSec)
 }

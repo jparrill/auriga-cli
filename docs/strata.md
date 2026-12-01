@@ -138,6 +138,44 @@ tests used a private integration configuration. Authenticated Mac-to-Tailscale
 model discovery and SSE passed after restoration; unauthenticated discovery
 returned 401. The candidate Auriga binary remains installed for further testing.
 
+### Published deployment and expanded smoke
+
+Commit `8d7956a` was pushed to `main` and built on Auriga with `make install`
+from a separate clean deployment checkout. The existing dirty checkout was
+preserved. All seven profiles passed serve, `ps`, explicit-profile `show perf`,
+three arithmetic problems, and completed SSE streaming:
+
+| Profile | Context | TTFT | No-think generation median (min–max), tok/s |
+|---|---:|---:|---:|
+| Edge0 120B Q3_K / Strata | 131,072 | 883 ms | 32.3 (28.7–33.8) |
+| Edge0 145B Q3_K / Strata | 131,072 | 1,272 ms | 26.0 (25.4–28.4) |
+| Qwen3.8 27B Q4 / llama-server | 65,536 | 468 ms | 20.0 (18.6–23.5) |
+| Qwen3.8 27B Q8 / llama-server | 65,536 | 710 ms | 12.4 (11.4–12.5) |
+| Gemma4 12B vision / llama-server | 65,536 | 178 ms | 54.5 (52.9–56.3) |
+| Gemma4 26B Q8 / llama-server | 131,072 | 114 ms | 56.8 (52.9–58.4) |
+| Gemma4 26B / native vLLM | 4,096 | 71 ms | 39.7 (39.5–39.7) |
+
+The expanded benchmark passed **21/21** problems with temperature zero,
+1,024 max tokens, one attempt, and a 120-second generation deadline. Managed
+Strata 120B also passed authentication rejection, structured tools, CPU vision,
+and preserved MTP configuration; failed-start rollback and both size switches
+passed again. The Gemma12 vision profile was tested for text, not image input.
+
+Performance uses five measured samples after warmup. These are short-prompt
+observations, not a controlled quality or backend comparison; vLLM generation
+uses completion tokens divided by total request wall time when native timing
+fields are unavailable. Inspection found two display defects: vLLM was
+unconditionally labeled `container`, and unavailable prompt timing appeared as
+`0.0 tok/s`. The display now uses `vllm` and `-`, respectively.
+
+Private evidence is under
+`~/infra/services/ROCm/validation/10.2.0/auriga-integration/smoke-8d7956a/`.
+The installed deployment binary SHA256 was
+`776fa1467ed10c862b087e6b093fd81371ceb59f9d77019ad316dd15cdd2cd88`.
+After the run, the default config was byte-identical, original Strata 120B and
+llama-server 8091 services were active and healthy, and 8090 plus managed Strata
+8094 were inactive.
+
 These are bounded integration checks, not long-context, sustained-load,
 concurrency, reboot, or model-quality qualification.
 
