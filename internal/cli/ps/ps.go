@@ -134,12 +134,12 @@ func checkStrata() []processInfo {
 		if !strata.IsProfile(name) {
 			continue
 		}
-		port := viper.GetInt("profiles." + name + ".port")
+		port := strata.ProfilePort(name)
 		if seen[port] {
 			continue
 		}
 		e, err := inference.ForPort(port)
-		if err != nil {
+		if err != nil || e.Backend != "strata" {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -157,7 +157,7 @@ func checkStrata() []processInfo {
 			if matched != "-" {
 				break
 			}
-			if !strata.IsProfile(candidate) || viper.GetInt("profiles."+candidate+".port") != port {
+			if !strata.IsProfile(candidate) || strata.ProfilePort(candidate) != port {
 				continue
 			}
 			if ce, err := inference.ForProfile(candidate, port); err == nil && ce.Model == model {

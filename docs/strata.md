@@ -97,6 +97,9 @@ profile inspection uses an optional profile port or the type-derived slot
 memory-heavy backends together unless their combined memory has been
 qualified. Stop the competing backend explicitly first.
 
+Select a free slot: if Gemma already occupies slot 2, start Strata with
+`--slot 1` instead. The MoE default does not reserve slot 2.
+
 Every launch uses `auriga-strata-<port>.service` in a dedicated systemd user
 cgroup, with `MemoryMax=70G`, no swap, and all engine/vision children stopped
 together. `profile switch --persistent` enables startup at login/boot (subject to user
