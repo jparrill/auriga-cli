@@ -9,13 +9,16 @@ import (
 	"time"
 
 	"github.com/jparrill/auriga-cli/internal/inference"
+	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
-	"github.com/spf13/viper"
 )
 
-func runStrata(name string, ctxSize int, switchProfile, persistent, foreground, autoConfirm bool) error {
-	r, err := strata.Resolve(name, ctxSize)
+func runStrata(name string, ctxSize, slot int, switchProfile, persistent, foreground, autoConfirm bool) error {
+	if err := validateSlot(slot); err != nil {
+		return err
+	}
+	r, err := strata.ResolveOnPort(name, ctxSize, llamaserver.SlotPort(slot))
 	if err != nil {
 		return err
 	}
@@ -76,7 +79,7 @@ func runStrata(name string, ctxSize int, switchProfile, persistent, foreground, 
 }
 
 func stopStrataProfile(name string) error {
-	port := viper.GetInt("profiles." + name + ".port")
+	port := strata.ProfilePort(name)
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("invalid Strata port %d", port)
 	}

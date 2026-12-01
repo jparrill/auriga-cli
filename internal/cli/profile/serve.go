@@ -110,7 +110,7 @@ Examples:
   auriga profile serve gemma4-12b-vision --slot 1 --ctx-size 65536`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateProfileSlot(args[0], slot); err != nil {
+			if err := validateSlot(slot); err != nil {
 				return err
 			}
 			if !cmd.Flags().Changed("ctx-size") && !strata.IsProfile(args[0]) {
@@ -129,7 +129,7 @@ Examples:
 
 func runProfileServe(name string, daemon bool, ctxSize int, slot int) error {
 	if strata.IsProfile(name) {
-		return runStrata(name, ctxSize, false, false, !daemon, config.Yes)
+		return runStrata(name, ctxSize, slot, false, false, !daemon, config.Yes)
 	}
 	backend := profileBackend(name)
 	profileKey := fmt.Sprintf("profiles.%s", name)
@@ -228,16 +228,6 @@ func runProfileServe(name string, daemon bool, ctxSize int, slot int) error {
 	llamaserver.Stop(proc)
 
 	return nil
-}
-
-func validateProfileSlot(name string, slot int) error {
-	if strata.IsProfile(name) {
-		if slot != 0 {
-			return fmt.Errorf("strata uses its explicit profile port, not --slot")
-		}
-		return nil
-	}
-	return validateSlot(slot)
 }
 
 func injectDrafterFlags(name, ggufDir string, flags []string) []string {

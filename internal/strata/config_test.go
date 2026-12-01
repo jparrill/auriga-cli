@@ -111,3 +111,43 @@ func TestPackProtection(t *testing.T) {
 		g.Expect(ContainsFile(filepath.Join(dir, "other.gguf"))).To(BeFalse())
 	})
 }
+
+func TestResolveSlotContext(t *testing.T) {
+	tests := []struct {
+		name        string
+		port        int
+		profilePort int
+		wantPort    int
+	}{
+		{name: "When a MoE profile has no explicit port, it should use the configured second slot", wantPort: 9101},
+		{name: "When slot 1 is selected, it should override the profile port", port: 9100, profilePort: 8094, wantPort: 9100},
+		{name: "When slot 2 is selected, it should use the configured second slot", port: 9101, wantPort: 9101},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			dir, c := qualifiedProfile(t)
+			viper.Set("llama_server.slot_1_port", 9100)
+			viper.Set("llama_server.slot_2_port", 9101)
+			viper.Set("profiles.test.type", "moe")
+			viper.Set("profiles.test.port", tt.profilePort)
+			viper.Set("profiles.test.ctx_size", 262144)
+			data, err := json.Marshal(c)
+			g.Expect(err).NotTo(HaveOccurred())
+			path := filepath.Join(dir, "runtime.json")
+			g.Expect(os.WriteFile(path, data, 0600)).To(Succeed())
+			r, err := ResolveOnPort("test", 0, tt.port)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(r.Port).To(Equal(tt.wantPort))
+			g.Expect(r.Config["port"]).To(Equal(tt.wantPort))
+			g.Expect(r.Context).To(Equal(262144))
+			g.Expect(r.Config["args"]).To(ContainElements("--max-context", "262144", "--mtp", "./mtp", "--kv", "q4_0"))
+			g.Expect(r.Spec()).To(Equal("mtp"))
+			g.Expect(r.Vision()).To(BeTrue())
+			g.Expect(r.Config["api_key"]).To(Equal("private"))
+			after, err := os.ReadFile(path)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(after).To(Equal(data))
+		})
+	}
+}

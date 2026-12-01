@@ -23,8 +23,10 @@ func TestBackendSlots(t *testing.T) {
 		slot          int
 		fail          bool
 	}{
-		{name: "When Strata has an explicit profile port, it should not require a slot", backend: "strata"},
-		{name: "When Strata is given a slot, it should reject the ambiguous override", backend: "strata", slot: 1, fail: true},
+		{name: "When Strata has no slot, it should require one like other backends", backend: "strata", fail: true},
+		{name: "When Strata is given slot 1, it should accept it", backend: "strata", slot: 1},
+		{name: "When Strata is given slot 2, it should accept it", backend: "strata", slot: 2},
+		{name: "When Strata is given a third slot, it should reject it", backend: "strata", slot: 3, fail: true},
 		{name: "When llama-server has no slot, it should retain the slot requirement", fail: true},
 		{name: "When llama-server has a slot, it should accept it", slot: 1},
 		{name: "When vLLM has no slot, it should retain the slot requirement", backend: "vllm", fail: true},
@@ -36,7 +38,7 @@ func TestBackendSlots(t *testing.T) {
 			viper.Reset()
 			t.Cleanup(viper.Reset)
 			viper.Set("profiles.test.backend", tt.backend)
-			err := validateProfileSlot("test", tt.slot)
+			err := validateSlot(tt.slot)
 			if tt.fail {
 				g.Expect(err).To(HaveOccurred())
 			} else {
@@ -105,11 +107,12 @@ fi
 		g.Expect(os.WriteFile(filepath.Join(home, "runtime.json"), data, 0600)).To(Succeed())
 		viper.Set("strata.python", filepath.Join(home, "python"))
 		viper.Set("strata.server", filepath.Join(home, "server.py"))
+		viper.Set("llama_server.slot_2_port", port)
 		viper.Set("profiles.replacement", map[string]any{"backend": "strata", "port": port, "model_dir": pack,
 			"runtime_config": filepath.Join(home, "runtime.json"), "api_key_file": filepath.Join(home, "key"),
 			"inventory_file": filepath.Join(home, "inventory.json")})
 		g.Expect(os.WriteFile(os.Getenv("FAIL_ONCE"), nil, 0600)).To(Succeed())
-		g.Expect(runStrata("replacement", 0, true, false, false, true)).To(MatchError(ContainSubstring("rollback to original: <nil>")))
+		g.Expect(runStrata("replacement", 0, 2, true, false, false, true)).To(MatchError(ContainSubstring("rollback to original: <nil>")))
 		g.Expect(strata.ActiveProfile(port)).To(Equal("original"))
 		restored, err := strata.Previous("original", port)
 		g.Expect(err).NotTo(HaveOccurred())
@@ -190,7 +193,15 @@ func TestStopSavedStrata(t *testing.T) {
 			r := strata.Runtime{Name: "test", Host: host, Port: port, ModelDir: "/pack",
 				Config: map[string]any{"api_key": "saved-key", "model_name": "expected"}}
 			g.Expect(strata.Start(t.Context(), r, false, func(context.Context) error { return nil })).To(Succeed())
-			viper.Set("profiles.test", map[string]any{"backend": "strata", "port": port})
+			// A MoE profile started on slot 1 must still stop by name.
+			viper.Set("llama_server.slot_1_port", port)
+			viper.Set("llama_server.slot_2_port", 9101)
+			viper.Set("profiles.test", map[string]any{"backend": "strata", "type": "moe"})
+			g.Expect(strata.ProfilePort("test")).To(Equal(port))
+			g.Expect(RunProfileSwitch("llama", SwitchOpts{Slot: 1, Quiet: true})).To(MatchError(ContainSubstring("stop it explicitly")))
+			before, readErr := os.ReadFile(log)
+			g.Expect(readErr).NotTo(HaveOccurred())
+			g.Expect(string(before)).NotTo(ContainSubstring("--user stop"))
 			err = stopStrataProfile("test")
 			calls, readErr := os.ReadFile(log)
 			g.Expect(readErr).NotTo(HaveOccurred())

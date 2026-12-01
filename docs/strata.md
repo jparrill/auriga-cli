@@ -20,13 +20,23 @@ profiles:
   edge0-120b-strata:
     backend: strata
     type: moe
+    repo: Edge0/Edge0-120B-q3k
     model_dir: /data/infra/ai/models/strata/edge0-120b-q3k
-    port: 8094
-    ctx_size: 131072
+    ctx_size: 262144
     runtime_config: /data/infra/services/strata/120b/config.json
     api_key_file: /data/infra/services/strata/api-key
     inventory_file: /data/infra/services/strata/120b/inventory.json
 ```
+
+`profile list` shows the pack's `repo` and the native engine from
+`runtime_config.exe` in `BIN`, not the Python wrapper or a llama-server override.
+The repository is descriptive metadata; Strata sync still verifies local files
+without downloading them.
+
+The 120B pack advertises a 262144-token (256K) context in its README and
+`model.json`. Its published launch template uses `--max-context 131072`;
+that is a launch default, not the model limit. The qualification results below
+used 131072, so sustained inference and quality at 262144 remain unqualified.
 
 `runtime_config` is the operator-qualified JSON wrapper configuration, **not**
 the pack's published `model.json`. It must contain `model_name`, an explicit
@@ -70,17 +80,20 @@ also checked. Keep the pack immutable.
 auriga profile validate
 auriga profile sync --name edge0-120b-strata   # verify only; no downloads
 auriga model ensure --profile edge0-120b-strata
-auriga profile serve edge0-120b-strata --daemon
+auriga profile serve edge0-120b-strata --slot 2 --daemon
 auriga ps
 auriga show config
 auriga show perf edge0-120b-strata
 auriga benchmark run --profile edge0-120b-strata --suite gsm8k
-auriga profile switch edge0-145b-strata
+auriga profile switch edge0-145b-strata --slot 2
 auriga profile stop edge0-145b-strata
 ```
 
-Strata requires an explicit profile port and does not accept `--slot`.
-Existing llama-server and vLLM slot selection remains unchanged. Do not run
+Strata uses the same required `--slot 1|2` as llama-server and vLLM.
+The selected slot supplies its configured port (8090/8091 by default), overriding
+the qualified JSON's port without modifying that file. Without a launch slot,
+profile inspection uses an optional profile port or the type-derived slot
+(MoE uses slot 2). No separate Strata production port is needed. Do not run
 memory-heavy backends together unless their combined memory has been
 qualified. Stop the competing backend explicitly first.
 
@@ -99,8 +112,8 @@ mode, independent of edited profile defaults; failures are reported rather
 than silently hidden. An occupied unmanaged port is never adopted or killed.
 
 ```bash
-journalctl --user -u auriga-strata-8094.service
-systemctl --user status auriga-strata-8094.service
+journalctl --user -u auriga-strata-8091.service
+systemctl --user status auriga-strata-8091.service
 ```
 
 Benchmarks and performance probes use the served model ID and authentication.

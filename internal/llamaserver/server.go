@@ -184,19 +184,11 @@ func FindLocalGGUF(hfRepo string) string {
 }
 
 func Slot1Port() int {
-	p := viper.GetInt("llama_server.slot_1_port")
-	if p > 0 {
-		return p
-	}
-	return 8090
+	return config.SlotPort(1)
 }
 
 func Slot2Port() int {
-	p := viper.GetInt("llama_server.slot_2_port")
-	if p > 0 {
-		return p
-	}
-	return 8091
+	return config.SlotPort(2)
 }
 
 func SlotPort(slot int) int {
@@ -244,6 +236,9 @@ func SpecLabel(specType string) string {
 // wins, otherwise it is derived from its type (moe -> slot 2, everything else
 // -> slot 1), falling back to the model filename when the type is unset.
 func ProfilePort(name string) int {
+	if strata.IsProfile(name) {
+		return strata.ProfilePort(name)
+	}
 	profileKey := fmt.Sprintf("profiles.%s", name)
 	if p := viper.GetInt(profileKey + ".port"); p > 0 {
 		return p

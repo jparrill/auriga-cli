@@ -49,7 +49,7 @@ Examples:
   auriga profile switch qwen3-coder --slot 1 --ctx-size 65536 --persistent`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateProfileSlot(args[0], slot); err != nil {
+			if err := validateSlot(slot); err != nil {
 				return err
 			}
 			if !cmd.Flags().Changed("ctx-size") && !strata.IsProfile(args[0]) {
@@ -73,7 +73,10 @@ Examples:
 
 func RunProfileSwitch(name string, opts SwitchOpts) error {
 	if strata.IsProfile(name) {
-		return runStrata(name, opts.CtxSize, true, opts.Persistent, false, opts.AutoConfirm)
+		return runStrata(name, opts.CtxSize, opts.Slot, true, opts.Persistent, false, opts.AutoConfirm)
+	}
+	if port := llamaserver.SlotPort(opts.Slot); strata.Active(port) {
+		return fmt.Errorf("slot %d is occupied by Strata; stop it explicitly with auriga profile stop %s before changing backends", opts.Slot, strata.ActiveProfile(port))
 	}
 	profileKey := fmt.Sprintf("profiles.%s", name)
 

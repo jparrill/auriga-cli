@@ -158,18 +158,68 @@ func TestSavedEndpoint(t *testing.T) {
 		bin := t.TempDir()
 		g.Expect(os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0700)).To(Succeed())
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-		r := strata.Runtime{Name: "edge", Host: "100.77.65.108", Port: 8094, ModelDir: "/pack",
+		r := strata.Runtime{Name: "edge", Host: "100.77.65.108", Port: 8090, ModelDir: "/pack",
 			Config: map[string]any{"api_key": "original-key", "model_name": "original"}}
 		g.Expect(strata.Start(t.Context(), r, false, func(context.Context) error { return nil })).To(Succeed())
-		viper.Set("profiles.edge", map[string]any{"backend": "strata", "port": 8094,
+		viper.Set("profiles.edge", map[string]any{"backend": "strata", "type": "moe",
 			"runtime_config": "/missing/runtime.json", "api_key_file": "/missing/key"})
 		e, err := ForProfile("edge", 0)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(e.Model).To(Equal("original"))
 		g.Expect(e.key).To(Equal("original-key"))
-		g.Expect(e.URL).To(Equal("http://100.77.65.108:8094"))
-		discovered, err := ForPort(8094)
+		g.Expect(e.URL).To(Equal("http://100.77.65.108:8090"))
+		discovered, err := ForPort(8090)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(discovered).To(Equal(e))
 	})
+}
+
+func TestSharedSlotDiscovery(t *testing.T) {
+	tests := []struct {
+		name, model string
+		protected   bool
+		wantBackend string
+	}{
+		{name: "When Strata occupies slot 2, it should discover it with authentication", model: "edge0", protected: true, wantBackend: "strata"},
+		{name: "When llama-server occupies the Strata default slot, it should still discover the active backend", model: "gemma", wantBackend: "llama-server"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("HOME", t.TempDir())
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.protected && r.Header.Get("Authorization") != "Bearer private" {
+					w.WriteHeader(401)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"data":[{"id":%q,"status":{"value":"loaded"}}]}`, tt.model)
+			}))
+			defer srv.Close()
+			host, portString, err := net.SplitHostPort(srv.Listener.Addr().String())
+			g.Expect(err).NotTo(HaveOccurred())
+			port, err := strconv.Atoi(portString)
+			g.Expect(err).NotTo(HaveOccurred())
+			dir := t.TempDir()
+			runtime := filepath.Join(dir, "runtime.json")
+			key := filepath.Join(dir, "key")
+			data, err := json.Marshal(map[string]string{"host": host, "model_name": "edge0"})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(os.WriteFile(runtime, data, 0600)).To(Succeed())
+			g.Expect(os.WriteFile(key, []byte("private"), 0600)).To(Succeed())
+			viper.Set("llama_server.host", srv.URL)
+			viper.Set("llama_server.slot_2_port", port)
+			viper.Set("profiles.edge", map[string]any{"backend": "strata", "type": "moe", "runtime_config": runtime, "api_key_file": key})
+			profile, err := ForProfile("edge", 0)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(profile.URL).To(Equal(srv.URL))
+			e, err := ForPort(port)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(e.Backend).To(Equal(tt.wantBackend))
+			model, err := e.RunningModel(t.Context())
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(model).To(Equal(tt.model))
+		})
+	}
 }

@@ -41,6 +41,9 @@ func ForProfile(name string, port int) (Endpoint, error) {
 	}
 	if port == 0 {
 		port = viper.GetInt(p + "port")
+		if e.Backend == "strata" {
+			port = strata.ProfilePort(name)
+		}
 	}
 	if port < 1 || port > 65535 {
 		return e, fmt.Errorf("invalid inference port %d", port)
@@ -111,7 +114,7 @@ func ForPort(port int) (Endpoint, error) {
 	sort.Strings(names)
 	for _, name := range names {
 		p := "profiles." + name + "."
-		if viper.GetString(p+"backend") == "strata" && viper.GetInt(p+"port") == port {
+		if viper.GetString(p+"backend") == "strata" && strata.ProfilePort(name) == port {
 			e, err := ForProfile(name, port)
 			if err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -131,6 +134,17 @@ func ForPort(port int) (Endpoint, error) {
 		}
 	}
 	if lastErr != nil {
+		// Different backends can occupy the same slot. A configured Strata
+		// candidate must not hide a currently running llama-server or vLLM.
+		plain, err := ForProfile("", port)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, probeErr := plain.RunningModel(ctx)
+			cancel()
+			if probeErr == nil {
+				return plain, nil
+			}
+		}
 		return Endpoint{}, lastErr
 	}
 	return ForProfile("", port)

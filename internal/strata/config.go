@@ -28,6 +28,27 @@ func IsProfile(name string) bool {
 // Resolve reads an operator-qualified runtime config, never the published pack
 // template: the latter contains platform placeholders and unqualified defaults.
 func Resolve(name string, context int) (Runtime, error) {
+	return ResolveOnPort(name, context, 0)
+}
+
+func ProfilePort(name string) int {
+	for _, slot := range []int{1, 2} {
+		port := config.SlotPort(slot)
+		if ActiveProfile(port) == name && Active(port) {
+			return port
+		}
+	}
+	if port := viper.GetInt("profiles." + name + ".port"); port > 0 {
+		return port
+	}
+	if viper.GetString("profiles."+name+".type") == "moe" {
+		return config.SlotPort(2)
+	}
+	return config.SlotPort(1)
+}
+
+// ResolveOnPort applies the selected slot without editing the qualified JSON.
+func ResolveOnPort(name string, context, port int) (Runtime, error) {
 	p := "profiles." + name + "."
 	if filepath.Base(name) != name || strings.ContainsAny(name, "\r\n") {
 		return Runtime{}, fmt.Errorf("invalid Strata profile name")
@@ -36,9 +57,12 @@ func Resolve(name string, context int) (Runtime, error) {
 		Server:   config.ExpandHome(viper.GetString("strata.server")),
 		ModelDir: config.ExpandHome(viper.GetString(p + "model_dir")),
 		KeyFile:  config.ExpandHome(viper.GetString(p + "api_key_file")),
-		Port:     viper.GetInt(p + "port")}
+		Port:     port}
+	if r.Port == 0 {
+		r.Port = ProfilePort(name)
+	}
 	if !IsProfile(name) || r.ModelDir == "" || r.Port < 1 || r.Port > 65535 {
-		return r, fmt.Errorf("strata profile %q requires model_dir and explicit port (1..65535)", name)
+		return r, fmt.Errorf("strata profile %q requires model_dir and a valid port (1..65535)", name)
 	}
 	for _, path := range []string{r.Python, r.Server, filepath.Join(r.ModelDir, "model.json")} {
 		if err := requireFile(path, r.ModelDir); err != nil {
