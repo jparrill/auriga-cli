@@ -9,6 +9,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -135,6 +136,9 @@ func findOrphans(dir, label string, referenced map[string]bool) ([]orphanedFile,
 
 	var orphans []orphanedFile
 	for _, e := range entries {
+		if strata.ContainsFile(filepath.Join(dir, e.Name())) {
+			continue
+		}
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gguf") {
 			continue
 		}

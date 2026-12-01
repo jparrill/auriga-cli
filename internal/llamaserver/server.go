@@ -13,6 +13,8 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
+	"github.com/jparrill/auriga-cli/internal/inference"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/viper"
 )
@@ -272,6 +274,25 @@ func ProfileAlias(name string) string {
 // is matched against model, model_dir, --alias and the profile name (a server
 // started with --alias reports the alias, not the filename).
 func ProfileForPort(port int) string {
+	if e, err := inference.ForPort(port); err == nil && e.Backend == "strata" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		model, err := e.RunningModel(ctx)
+		if err == nil {
+			if name := strata.ActiveProfile(port); name != "" && strata.Active(port) && model == e.Model {
+				return name
+			}
+			for name := range viper.GetStringMap("profiles") {
+				if !strata.IsProfile(name) || ProfilePort(name) != port {
+					continue
+				}
+				if candidate, err := inference.ForProfile(name, port); err == nil && candidate.Model == model {
+					return name
+				}
+			}
+		}
+		return fmt.Sprintf("port-%d", port)
+	}
 	if active := ReadActiveProfile(port); active != "" {
 		return active
 	}
@@ -367,6 +388,9 @@ func Start(ctx context.Context, modelPath string, mmprojPath string, extraFlags 
 // controls how modelPath is passed and which context-size flag is injected.
 // All other flags (flash-attn, gpu-layers, metrics, etc.) come from extraFlags.
 func StartWithCtx(ctx context.Context, backend string, bin string, modelPath string, mmprojPath string, extraFlags []string, ctxSize int, port int) (*os.Process, error) {
+	if backend != "llama-server" && backend != "vllm" {
+		return nil, fmt.Errorf("unsupported direct backend %q; use profile serve/switch", backend)
+	}
 	if _, err := os.Stat(bin); err != nil {
 		return nil, fmt.Errorf("binary not found: %s", bin)
 	}
@@ -522,27 +546,13 @@ func Generate(prompt string, maxTokens int, temperature float64, timeout time.Du
 }
 
 func GenerateWithStats(prompt string, maxTokens int, temperature float64, timeout time.Duration) (GenerateStats, error) {
-	if temperature == 0 {
-		temperature = 0.3
-	}
+	return GenerateAt(inference.Endpoint{URL: Host(), Model: "local", Backend: "llama-server"}, prompt, maxTokens, temperature, timeout)
+}
 
-	payload := chatRequest{
-		Model: "local",
-		Messages: []chatMessage{
-			{Role: "user", Content: prompt},
-		},
-		MaxTokens:   maxTokens,
-		Temperature: temperature,
-		Stream:      false,
-	}
-
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return GenerateStats{}, err
-	}
-
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Post(Host()+"/v1/chat/completions", "application/json", strings.NewReader(string(data)))
+func GenerateAt(endpoint inference.Endpoint, prompt string, maxTokens int, temperature float64, timeout time.Duration) (GenerateStats, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	resp, err := endpoint.Request(ctx, http.MethodPost, "/v1/chat/completions", endpoint.ChatPayload(prompt, maxTokens, temperature, false))
 	if err != nil {
 		return GenerateStats{}, fmt.Errorf("llama-server call failed: %w", err)
 	}

@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/jparrill/auriga-cli/internal/exec"
+	"github.com/jparrill/auriga-cli/internal/inference"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -77,6 +79,17 @@ func runShowConfig() error {
 		p := viper.GetInt(fmt.Sprintf("profiles.%s.port", name))
 		if p > 0 {
 			ps := fmt.Sprintf("%d", p)
+			if strata.IsProfile(name) {
+				if !customPorts[ps] {
+					customPorts[ps] = true
+					e, err := inference.ForProfile(name, p)
+					if err != nil {
+						return err
+					}
+					endpoints = append(endpoints, endpoint{Service: "strata (authenticated)", Type: "custom", Port: ps, Local: "-", LAN: "-", TS: e.URL + "/v1"})
+				}
+				continue
+			}
 			if !customPorts[ps] {
 				customPorts[ps] = true
 				endpoints = append(endpoints, endpoint{

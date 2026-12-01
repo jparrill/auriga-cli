@@ -305,13 +305,13 @@ func TestNewProfilePruneCmd(t *testing.T) {
 
 func TestRunProfilePrune_Integration(t *testing.T) {
 	tests := []struct {
-		name          string
-		dryRun        bool
-		profiles      map[string]any
-		ggufFiles     []string
-		mmprojFiles   []string
-		wantSurvive   []string // files that MUST still exist after prune
-		wantDeleted   []string // files that should be deleted
+		name        string
+		dryRun      bool
+		profiles    map[string]any
+		ggufFiles   []string
+		mmprojFiles []string
+		wantSurvive []string // files that MUST still exist after prune
+		wantDeleted []string // files that should be deleted
 	}{
 		{
 			name:   "When referenced and orphaned files exist, it should only delete orphans",

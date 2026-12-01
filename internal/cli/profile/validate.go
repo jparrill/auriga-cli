@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jparrill/auriga-cli/internal/config"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -287,6 +288,9 @@ func validateConfigSchema(profiles map[string]any) []configCheck {
 
 	for name := range profiles {
 		prefix := fmt.Sprintf("profiles.%s", name)
+		if strata.IsProfile(name) {
+			continue
+		}
 		isVLLM := profileBackend(name) == "vllm"
 		for _, key := range requiredProfileKeys {
 			if isVLLM && key == "model" {
@@ -318,6 +322,17 @@ func printLegend() {
 }
 
 func validateProfile(name, ggufDir string) profileValidation {
+	if strata.IsProfile(name) {
+		v := profileValidation{Name: name, Type: "moe"}
+		r, err := strata.Resolve(name, 0)
+		if err != nil {
+			v.Errors = append(v.Errors, err.Error())
+			return v
+		}
+		v.CtxSize, v.CtxMax, v.SpecType = r.Context, r.Context, r.Spec()
+		v.Warnings = append(v.Warnings, "streamed Strata memory fit is not estimated; qualify on hardware")
+		return v
+	}
 	profileKey := fmt.Sprintf("profiles.%s", name)
 	modelFile := viper.GetString(profileKey + ".model")
 

@@ -97,6 +97,9 @@ func runSweepValidate(configPath string) error {
 }
 
 func validateSweepConfig(cfg SweepConfig) []ValidationIssue {
+	if viper.GetString("profiles."+cfg.Profile+".backend") == "strata" {
+		return []ValidationIssue{{Level: "error", Check: "backend", Message: "Strata parameter sweeps are not supported"}}
+	}
 	var issues []ValidationIssue
 
 	profileKey := fmt.Sprintf("profiles.%s", cfg.Profile)

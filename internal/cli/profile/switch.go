@@ -12,6 +12,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/systemd"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -48,10 +49,10 @@ Examples:
   auriga profile switch qwen3-coder --slot 1 --ctx-size 65536 --persistent`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateSlot(slot); err != nil {
+			if err := validateProfileSlot(args[0], slot); err != nil {
 				return err
 			}
-			if !cmd.Flags().Changed("ctx-size") {
+			if !cmd.Flags().Changed("ctx-size") && !strata.IsProfile(args[0]) {
 				ctxSize = profileCtxSize(args[0])
 			}
 			return RunProfileSwitch(args[0], SwitchOpts{
@@ -64,14 +65,16 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&persistent, "persistent", false, "Create systemd user service for reboot persistence")
-	cmd.Flags().IntVar(&ctxSize, "ctx-size", 131072, "Context window size (default from config)")
+	cmd.Flags().IntVar(&ctxSize, "ctx-size", 0, "Context window size (default from config)")
 	cmd.Flags().IntVar(&slot, "slot", 0, "Slot to run on (1 or 2, required)")
-	cmd.MarkFlagRequired("slot")
 
 	return cmd
 }
 
 func RunProfileSwitch(name string, opts SwitchOpts) error {
+	if strata.IsProfile(name) {
+		return runStrata(name, opts.CtxSize, true, opts.Persistent, false, opts.AutoConfirm)
+	}
 	profileKey := fmt.Sprintf("profiles.%s", name)
 
 	if profileBackend(name) == "vllm" {

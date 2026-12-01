@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -57,6 +58,14 @@ func runProfileList() error {
 			vision = ui.SuccessStyle.Render("yes")
 		}
 		spec := "-"
+		if strata.IsProfile(name) {
+			if runtime, err := strata.Resolve(name, 0); err == nil {
+				model, spec = runtime.Model(), runtime.Spec()
+				if runtime.Vision() {
+					vision = "yes"
+				}
+			}
+		}
 		if viper.GetString(profileKey+".dflash") != "" {
 			spec = ui.SuccessStyle.Render("dflash")
 		}

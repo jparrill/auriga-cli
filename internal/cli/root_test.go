@@ -81,7 +81,7 @@ func TestProfileLifecycleCommands_RequireSlot(t *testing.T) {
 			if cmd.Flags().Lookup("slot") == nil {
 				t.Fatalf("profile %s should define slot flag", name)
 			}
-			if err := cmd.ValidateRequiredFlags(); err == nil || !strings.Contains(err.Error(), "slot") {
+			if err := cmd.RunE(cmd, []string{"test"}); err == nil || !strings.Contains(err.Error(), "slot") {
 				t.Fatalf("expected required slot error, got %v", err)
 			}
 		})

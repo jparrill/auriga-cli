@@ -12,7 +12,9 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
+	"github.com/jparrill/auriga-cli/internal/inference"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -92,7 +94,7 @@ func printStatus() {
 func printLlamaServerDetail(procs []processInfo) {
 	var servers []processInfo
 	for _, p := range procs {
-		if (p.Component == "llama-server" || p.Component == "vllm") && p.Status == "active" {
+		if (p.Component == "llama-server" || p.Component == "vllm" || p.Component == "strata") && p.Status == "active" {
 			servers = append(servers, p)
 		}
 	}
@@ -121,6 +123,72 @@ func gatherStatus() []processInfo {
 	procs = append(procs, checkOllama())
 	procs = append(procs, checkLlamaServers()...)
 	procs = append(procs, checkVLLM()...)
+	procs = append(procs, checkStrata()...)
+	return procs
+}
+
+func checkStrata() []processInfo {
+	var procs []processInfo
+	seen := map[int]bool{}
+	for name := range viper.GetStringMap("profiles") {
+		if !strata.IsProfile(name) {
+			continue
+		}
+		port := viper.GetInt("profiles." + name + ".port")
+		if seen[port] {
+			continue
+		}
+		e, err := inference.ForPort(port)
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		model, err := e.RunningModel(ctx)
+		cancel()
+		if err != nil {
+			continue
+		}
+		seen[port] = true
+		matched := "-"
+		if strata.Active(port) {
+			matched = strata.ActiveProfile(port)
+		}
+		for candidate := range viper.GetStringMap("profiles") {
+			if matched != "-" {
+				break
+			}
+			if !strata.IsProfile(candidate) || viper.GetInt("profiles."+candidate+".port") != port {
+				continue
+			}
+			if ce, err := inference.ForProfile(candidate, port); err == nil && ce.Model == model {
+				matched = candidate
+				break
+			}
+		}
+		p := processInfo{Component: "strata", Status: "active", Port: fmt.Sprint(port),
+			PID: "-", Model: model, Profile: matched, ModelType: "moe", Managed: "external",
+			Health: "unloaded", Binary: "strata", SpecType: "-", Extra: "-"}
+		if strata.Active(port) {
+			p.Managed = "systemd"
+			out, _ := exec.RunCapture(context.Background(), "systemctl", []string{"--user", "show", strata.Unit(port), "-p", "MainPID", "--value"}, exec.RunOpts{})
+			p.PID = strings.TrimSpace(out)
+		}
+		e.Model = model
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		if e.Ready(ctx) == nil {
+			p.Health = "healthy"
+		}
+		cancel()
+		r, runtimeErr := strata.Previous(matched, port)
+		if p.Managed != "systemd" {
+			r, runtimeErr = strata.Resolve(matched, 0)
+		}
+		if runtimeErr == nil {
+			p.SpecType = r.Spec()
+			p.Extra = fmt.Sprintf("ctx:%d vision:%t", r.Context, r.Vision())
+		}
+		procs = append(procs, p)
+	}
 	return procs
 }
 
@@ -530,6 +598,20 @@ func printDiskUsage() {
 	tbl.AddRow("GGUF models", shortenPath(ggufDir), formatGB(ggufSize))
 	tbl.AddRow("MM Projectors", shortenPath(mmprojDir), formatGB(mmprojSize))
 	tbl.AddRow("Bench results", shortenPath(resultsDir), formatGB(resultsSize))
+	seenPacks := map[string]bool{}
+	for name := range viper.GetStringMap("profiles") {
+		if !strata.IsProfile(name) {
+			continue
+		}
+		dir := config.ExpandHome(viper.GetString("profiles." + name + ".model_dir"))
+		if seenPacks[dir] {
+			continue
+		}
+		seenPacks[dir] = true
+		size := dirSize(dir)
+		total += size
+		tbl.AddRow("Strata pack", shortenPath(dir), formatGB(size))
+	}
 	tbl.AddRow("TOTAL", "", formatGB(total))
 	tbl.Print()
 }

@@ -12,12 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"context"
+
 	"github.com/jparrill/auriga-cli/internal/benchmark/formats"
+	"github.com/jparrill/auriga-cli/internal/inference"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/ui"
 )
 
 type RunConfig struct {
+	Endpoint    *inference.Endpoint
 	MaxRetries  int
 	MaxTokens   int
 	GenTimeout  time.Duration
@@ -55,7 +59,22 @@ type Result struct {
 }
 
 func RunAll(cfg RunConfig) ([]Result, error) {
-	rawModel := detectRunningModel(cfg.Host)
+	if cfg.Endpoint == nil {
+		cfg.Endpoint = &inference.Endpoint{URL: cfg.Host, Backend: "llama-server"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := cfg.Endpoint.Ready(ctx); err != nil {
+		return nil, err
+	}
+	rawModel, err := cfg.Endpoint.RunningModel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Endpoint.Model != "" && cfg.Endpoint.Model != rawModel {
+		return nil, fmt.Errorf("served model does not match selected profile")
+	}
+	cfg.Endpoint.Model = rawModel
 	if rawModel == "" {
 		return nil, fmt.Errorf("no model detected on %s — is llama-server running?", cfg.Host)
 	}
@@ -64,14 +83,10 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 
 	ui.Info("Warmup request...")
 	warmupStart := time.Now()
-	warmupPrompt := "Write a Python function that checks if a number is prime. Include type hints and a docstring. Then write 3 unit tests for it."
-	_, warmupErr := llamaserver.Generate(warmupPrompt, 512, 0.0, 60*time.Second)
-	warmupDur := time.Since(warmupStart).Seconds()
-	if warmupErr != nil {
-		ui.Warn(fmt.Sprintf("Warmup failed (%.1fs): %v", warmupDur, warmupErr))
-	} else {
-		ui.Ok(fmt.Sprintf("Warmup done (%.1fs)", warmupDur))
+	if _, err := llamaserver.GenerateAt(*cfg.Endpoint, "Reply with OK.", 8, 0, 60*time.Second); err != nil {
+		return nil, fmt.Errorf("warmup failed on %s (%.1fs): %w", cfg.Endpoint.URL, time.Since(warmupStart).Seconds(), err)
 	}
+	ui.Ok(fmt.Sprintf("Warmup done (%.1fs)", time.Since(warmupStart).Seconds()))
 
 	var fmtSuite formats.Suite
 	var format formats.FormatRunner
@@ -147,6 +162,11 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 	os.Symlink(runDirName, latestLink)
 
 	completed := loadCompletedResults(runDir)
+	for _, result := range completed {
+		if result.Model != model || (result.Backend != "" && result.Backend != cfg.Endpoint.Backend) {
+			return nil, fmt.Errorf("cannot resume results from a different model/backend")
+		}
+	}
 	skipped := 0
 	if len(completed) > 0 {
 		for _, r := range completed {
@@ -203,6 +223,7 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 		}
 
 		r := runSingle(model, problem, fmtSuite, format, cfg, runDir, i+1, len(problems))
+		r.Backend = cfg.Endpoint.Backend
 		results = append(results, r)
 		if r.Success {
 			passCount++
@@ -260,6 +281,7 @@ func runSingle(model string, problem formats.Problem, suite formats.Suite, forma
 		promptTokPerSec  float64
 		genTokPerSec     float64
 		ttft             float64
+		generationError  string
 	)
 
 	prompt, err := format.BuildPrompt(problem, suite)
@@ -276,14 +298,20 @@ func runSingle(model string, problem formats.Problem, suite formats.Suite, forma
 		ui.Logger.Debug("attempt", "num", attempt, "max", cfg.MaxRetries)
 
 		start := time.Now()
-		stats, genErr := llamaserver.GenerateWithStats(currentPrompt, cfg.MaxTokens, cfg.Temperature, cfg.GenTimeout)
+		endpoint := cfg.Endpoint
+		if endpoint == nil {
+			endpoint = &inference.Endpoint{URL: cfg.Host, Model: model, Backend: "llama-server"}
+		}
+		stats, genErr := llamaserver.GenerateAt(*endpoint, currentPrompt, cfg.MaxTokens, cfg.Temperature, cfg.GenTimeout)
 		duration := int(time.Since(start).Seconds())
 		totalDuration += duration
 
 		if genErr != nil {
+			generationError = genErr.Error()
 			ui.Logger.Debug("generation error", "duration", duration, "err", genErr)
 			continue
 		}
+		generationError = ""
 
 		promptTokens = stats.PromptTokens
 		completionTokens = stats.CompletionTokens
@@ -354,6 +382,10 @@ func runSingle(model string, problem formats.Problem, suite formats.Suite, forma
 		GenTokPerSec:     genTokPerSec,
 		TTFT:             ttft,
 		Timestamp:        time.Now().Format(time.RFC3339),
+		Error:            generationError,
+	}
+	if cfg.Endpoint != nil {
+		result.Backend = cfg.Endpoint.Backend
 	}
 
 	data, _ := json.MarshalIndent(result, "", "  ")

@@ -132,6 +132,9 @@ know how to fetch it).
 
 ## Service Management
 
+For the Edge0 Strata backend, local pack validation, authenticated endpoints,
+and rollback behavior, see [strata.md](strata.md).
+
 Auriga manages llama-server instances as systemd user services.
 
 ```bash

@@ -8,6 +8,7 @@ import (
 	bench "github.com/jparrill/auriga-cli/internal/benchmark"
 	_ "github.com/jparrill/auriga-cli/internal/benchmark/formats" // register formats
 	"github.com/jparrill/auriga-cli/internal/config"
+	"github.com/jparrill/auriga-cli/internal/inference"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -15,6 +16,7 @@ import (
 )
 
 type runOpts struct {
+	Profile     string
 	Slot        int
 	Suite       string
 	GenTimeout  int
@@ -28,8 +30,8 @@ func newBenchmarkRunCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Run benchmark suite against a slot",
-		Long: `Run a benchmark suite against a running llama-server slot.
+		Short: "Run benchmark suite against a slot or profile",
+		Long: `Run a benchmark suite against a running inference slot or profile.
 
 The slot must already have a model loaded. The model is auto-detected
 from the running instance.
@@ -38,33 +40,45 @@ Examples:
   auriga benchmark run --slot 1                        # Default suite on slot 1
   auriga benchmark run --slot 2 --suite humaneval      # HumanEval on slot 2
   auriga benchmark run --slot 1 --timeout 3600         # 1h timeout
-  auriga benchmark run --slot 1 --suite humaneval --resume latest  # Resume interrupted run`,
+  auriga benchmark run --slot 1 --suite humaneval --resume latest  # Resume interrupted run
+  auriga benchmark run --profile edge0-120b-strata --suite gsm8k`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBenchmarkRun(opts)
 		},
 	}
 
-	cmd.Flags().IntVar(&opts.Slot, "slot", 0, "Slot to benchmark (1 or 2, required)")
+	cmd.Flags().IntVar(&opts.Slot, "slot", 0, "Slot to benchmark (1 or 2, alternative to --profile)")
 	cmd.Flags().StringVar(&opts.Suite, "suite", "", "Benchmark suite to run (default: legacy webgen)")
 	cmd.Flags().IntVar(&opts.GenTimeout, "timeout", 0, "Generation timeout in seconds (default from config)")
 	cmd.Flags().Float64Var(&opts.Temperature, "temperature", 0.3, "LLM sampling temperature (0.0 = deterministic)")
 	cmd.Flags().StringVar(&opts.Resume, "resume", "", "Resume interrupted run ('latest' or timestamp)")
 	cmd.Flags().BoolVar(&opts.RetryFailed, "retry-failed", false, "Re-execute failed problems when resuming")
-	cmd.MarkFlagRequired("slot")
+	cmd.Flags().StringVar(&opts.Profile, "profile", "", "Profile to benchmark (alternative to --slot)")
+	cmd.MarkFlagsMutuallyExclusive("slot", "profile")
+	cmd.MarkFlagsOneRequired("slot", "profile")
 
 	return cmd
 }
 
 func runBenchmarkRun(opts *runOpts) error {
-	if opts.Slot != 1 && opts.Slot != 2 {
+	if opts.Profile == "" && opts.Slot != 1 && opts.Slot != 2 {
 		return fmt.Errorf("--slot must be 1 or 2, got %d", opts.Slot)
 	}
 
 	port := llamaserver.SlotPort(opts.Slot)
-	host := llamaserver.HostForPort(port)
-	viper.Set("llama_server.host", host)
-
 	profileName := llamaserver.ProfileForPort(port)
+	if opts.Profile != "" {
+		if len(viper.GetStringMap("profiles."+opts.Profile)) == 0 {
+			return fmt.Errorf("profile %q not found", opts.Profile)
+		}
+		profileName = opts.Profile
+		port = llamaserver.ProfilePort(profileName)
+	}
+	endpoint, err := inference.ForProfile(profileName, port)
+	if err != nil {
+		return err
+	}
+	host := endpoint.URL
 
 	resultsDir := config.ExpandHome(viper.GetString("benchmark.results_dir"))
 	maxRetries := viper.GetInt("benchmark.max_retries")
@@ -121,6 +135,7 @@ func runBenchmarkRun(opts *runOpts) error {
 		GenTimeout:  time.Duration(genTimeout) * time.Second,
 		ResultsDir:  resultsDir,
 		Host:        host,
+		Endpoint:    &endpoint,
 		Temperature: opts.Temperature,
 		SuiteName:   opts.Suite,
 		ResumeDir:   resumeDir,

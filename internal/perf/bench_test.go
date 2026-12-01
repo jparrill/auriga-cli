@@ -15,18 +15,30 @@ func newBenchServer(model string) *httptest.Server {
 		switch {
 		case r.URL.Path == "/health":
 			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": model}}})
 		case r.URL.Path == "/v1/chat/completions":
+			var request map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if request["stream"] == true {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n")
+				return
+			}
 			resp := map[string]any{
 				"model": model,
 				"choices": []map[string]any{
 					{"message": map[string]string{"role": "assistant", "content": "test response"}},
 				},
 				"timings": map[string]any{
-					"prompt_n":            15,
-					"prompt_ms":           500.0,
-					"prompt_per_second":   30.0,
-					"predicted_n":         20,
-					"predicted_ms":        2000.0,
+					"prompt_n":             15,
+					"prompt_ms":            500.0,
+					"prompt_per_second":    30.0,
+					"predicted_n":          20,
+					"predicted_ms":         2000.0,
 					"predicted_per_second": 10.0,
 				},
 			}

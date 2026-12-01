@@ -28,6 +28,11 @@ func newTestServer(model string) *httptest.Server {
 		case r.URL.Path == "/v1/chat/completions":
 			var req map[string]any
 			json.NewDecoder(r.Body).Decode(&req)
+			if req["stream"] == true {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n")
+				return
+			}
 
 			resp := map[string]any{
 				"model": model,
@@ -35,11 +40,11 @@ func newTestServer(model string) *httptest.Server {
 					{"message": map[string]string{"role": "assistant", "content": "Mountains rise high"}},
 				},
 				"timings": map[string]any{
-					"prompt_n":            15,
-					"prompt_ms":           500.0,
-					"prompt_per_second":   30.0,
-					"predicted_n":         20,
-					"predicted_ms":        2000.0,
+					"prompt_n":             15,
+					"prompt_ms":            500.0,
+					"prompt_per_second":    30.0,
+					"predicted_n":          20,
+					"predicted_ms":         2000.0,
 					"predicted_per_second": 10.0,
 				},
 			}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/systemd"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -30,6 +31,9 @@ Examples:
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
+				if strata.IsProfile(args[0]) {
+					return stopStrataProfile(args[0])
+				}
 				port := portForProfileName(args[0])
 				if port == 0 {
 					return fmt.Errorf("profile %q not found — use 'auriga profile stop' to stop all", args[0])
@@ -55,7 +59,9 @@ func runProfileStopAll() error {
 	ports := allProfilePorts()
 
 	for _, port := range ports {
-		stopOnPort(port)
+		if err := stopOnPort(port); err != nil {
+			return err
+		}
 	}
 
 	ctx := context.Background()
@@ -74,6 +80,9 @@ func runProfileStopAll() error {
 }
 
 func stopOnPort(port int) error {
+	if strata.Active(port) {
+		return strata.Stop(port)
+	}
 	stopped := false
 
 	if systemd.IsActiveOnPort(port) {

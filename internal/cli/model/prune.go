@@ -11,6 +11,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/ollama"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -166,6 +167,9 @@ func collectGGUFCandidates(dir, backend string) []pruneCandidate {
 
 	var candidates []pruneCandidate
 	for _, e := range entries {
+		if strata.ContainsFile(filepath.Join(dir, e.Name())) {
+			continue
+		}
 		if e.IsDir() {
 			continue
 		}

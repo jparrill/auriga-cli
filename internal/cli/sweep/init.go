@@ -52,6 +52,9 @@ var profileFieldDescriptions = map[string]string{
 }
 
 func runSweepInit(profileName string) error {
+	if viper.GetString("profiles."+profileName+".backend") == "strata" {
+		return fmt.Errorf("strata parameter sweeps are not supported")
+	}
 	profileKey := fmt.Sprintf("profiles.%s", profileName)
 	model := viper.GetString(profileKey + ".model")
 	if model == "" {

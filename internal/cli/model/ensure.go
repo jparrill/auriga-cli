@@ -44,6 +44,9 @@ func runModelEnsure(backend, profileName string) error {
 		fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Ensuring profile:"))
 		result := profile.SyncProfile(profileName)
 		profile.PrintSyncSummary([]profile.SyncResult{result})
+		if result.Status == "fail" {
+			return fmt.Errorf("profile ensure failed: %s", result.Detail)
+		}
 		return nil
 	}
 
@@ -132,4 +135,3 @@ func runModelEnsure(backend, profileName string) error {
 
 	return nil
 }
-

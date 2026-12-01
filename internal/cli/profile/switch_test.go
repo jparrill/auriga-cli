@@ -55,8 +55,8 @@ func TestNewProfileSwitchCmd_CtxSizeDefault(t *testing.T) {
 	cmd := newProfileSwitchCmd()
 
 	flag := cmd.Flags().Lookup("ctx-size")
-	if flag.DefValue != "131072" {
-		t.Errorf("When checking ctx-size default, got %q, want 131072", flag.DefValue)
+	if flag.DefValue != "0" {
+		t.Errorf("When context is not overridden, it should resolve config; got default %q, want 0", flag.DefValue)
 	}
 }
 

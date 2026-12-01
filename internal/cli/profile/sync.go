@@ -12,6 +12,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/huggingface"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -63,10 +64,21 @@ func runProfileSync(name string) error {
 	}
 
 	PrintSyncSummary(results)
+	for _, result := range results {
+		if result.Status == "fail" {
+			return fmt.Errorf("profile sync failed: %s", result.Name)
+		}
+	}
 	return nil
 }
 
 func SyncProfile(name string) SyncResult {
+	if strata.IsProfile(name) {
+		if _, err := strata.Resolve(name, 0); err != nil {
+			return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+		}
+		return SyncResult{Name: name, Status: "ok", Detail: "local Strata pack and runtime verified (no download)"}
+	}
 	if profileBackend(name) == "vllm" {
 		ui.Ok(fmt.Sprintf("[%s] vllm backend — no GGUF sync needed", name))
 		return SyncResult{Name: name, Status: "skip", Detail: "vllm backend"}

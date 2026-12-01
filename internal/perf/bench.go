@@ -2,7 +2,6 @@ package perf
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jparrill/auriga-cli/internal/inference"
 )
 
 const (
@@ -110,33 +111,19 @@ func RunBenchN(port int, thinking bool, iterations int) BenchResult {
 }
 
 func RunSingleBench(port int, thinking bool) BenchResult {
-	host := fmt.Sprintf("http://localhost:%d", port)
-
-	payload := map[string]any{
-		"messages":   []map[string]string{{"role": "user", "content": Prompt}},
-		"max_tokens": MaxTokens,
-	}
-	if !thinking {
-		payload["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return BenchResult{Error: err.Error()}
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, "POST", host+"/v1/chat/completions", bytes.NewReader(body))
+	endpoint, err := inference.ForPort(port)
 	if err != nil {
 		return BenchResult{Error: err.Error()}
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{}
+	model, err := endpoint.RunningModel(ctx)
+	if err != nil {
+		return BenchResult{Error: err.Error()}
+	}
+	endpoint.Model = model
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := endpoint.Request(ctx, http.MethodPost, "/v1/chat/completions", endpoint.ChatPayload(Prompt, MaxTokens, 0.3, thinking))
 	if err != nil {
 		return BenchResult{Error: err.Error()}
 	}
@@ -151,6 +138,9 @@ func RunSingleBench(port int, thinking bool) BenchResult {
 	var cr ChatResponse
 	if err := json.Unmarshal(respBody, &cr); err != nil {
 		return BenchResult{Error: fmt.Sprintf("parse error: %s", err)}
+	}
+	if len(cr.Choices) == 0 {
+		return BenchResult{Error: "inference returned no choices"}
 	}
 
 	if cr.Timings.PredictedPerSec > 0 {
@@ -179,32 +169,21 @@ func RunSingleBench(port int, thinking bool) BenchResult {
 }
 
 func MeasureTTFT(port int) (time.Duration, string) {
-	host := fmt.Sprintf("http://localhost:%d", port)
-
-	payload := map[string]any{
-		"messages":             []map[string]string{{"role": "user", "content": "Hi"}},
-		"max_tokens":           5,
-		"stream":               true,
-		"chat_template_kwargs": map[string]bool{"enable_thinking": false},
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return 0, ""
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, "POST", host+"/v1/chat/completions", bytes.NewReader(body))
+	endpoint, err := inference.ForPort(port)
 	if err != nil {
 		return 0, ""
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{}
+	model, err := endpoint.RunningModel(ctx)
+	if err != nil {
+		return 0, ""
+	}
+	endpoint.Model = model
+	payload := endpoint.ChatPayload("Reply hello.", 128, 0, false)
+	payload["stream"] = true
 	start := time.Now()
-	resp, err := client.Do(req)
+	resp, err := endpoint.Request(ctx, http.MethodPost, "/v1/chat/completions", payload)
 	if err != nil {
 		return 0, ""
 	}
@@ -215,29 +194,25 @@ func MeasureTTFT(port int) (time.Duration, string) {
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
-		if strings.HasPrefix(line, "data: ") && line != "data: [DONE]" {
-			ttft = time.Since(start)
-			break
-		}
-	}
-	if ttft == 0 {
-		ttft = time.Since(start)
-	}
-	io.Copy(io.Discard, resp.Body)
-
-	// Fetch model name with a non-streaming call
-	payload["stream"] = false
-	body, _ = json.Marshal(payload)
-	req2, _ := http.NewRequestWithContext(context.Background(), "POST", host+"/v1/chat/completions", bytes.NewReader(body))
-	req2.Header.Set("Content-Type", "application/json")
-	resp2, err := client.Do(req2)
-	model := ""
-	if err == nil {
-		defer resp2.Body.Close()
-		respBody, _ := io.ReadAll(resp2.Body)
-		var cr ChatResponse
-		if json.Unmarshal(respBody, &cr) == nil {
-			model = cr.Model
+		if strings.HasPrefix(line, "data:") {
+			var chunk struct {
+				Choices []struct {
+					Delta struct {
+						Content string `json:"content"`
+					} `json:"delta"`
+				} `json:"choices"`
+			}
+			if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &chunk) == nil {
+				for _, choice := range chunk.Choices {
+					if choice.Delta.Content != "" {
+						ttft = time.Since(start)
+						break
+					}
+				}
+			}
+			if ttft > 0 {
+				break
+			}
 		}
 	}
 

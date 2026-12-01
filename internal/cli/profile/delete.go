@@ -21,7 +21,7 @@ func newProfileDeleteCmd() *cobra.Command {
 
 func runProfileDelete(name string) error {
 	profileKey := fmt.Sprintf("profiles.%s", name)
-	if viper.GetString(profileKey+".model") == "" && viper.GetString(profileKey+".repo") == "" {
+	if len(viper.GetStringMap(profileKey)) == 0 {
 		return fmt.Errorf("profile %q not found", name)
 	}
 

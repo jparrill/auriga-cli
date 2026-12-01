@@ -9,8 +9,12 @@ import (
 	"path/filepath"
 	"time"
 
+	"context"
+
+	"github.com/jparrill/auriga-cli/internal/inference"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/perf"
+	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -75,6 +79,11 @@ func runPerfAll() error {
 	}
 
 	printPerfResults(results)
+	for _, result := range results {
+		if result.Error != "" {
+			return fmt.Errorf("performance measurement failed: %s", result.Error)
+		}
+	}
 	return nil
 }
 
@@ -87,8 +96,22 @@ func runPerfForProfile(name string) error {
 	}
 
 	port := resolveProfilePort(name)
+	if strata.IsProfile(name) {
+		e, err := inference.ForProfile(name, port)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := e.Ready(ctx); err != nil {
+			return err
+		}
+	}
 	r := benchPort(port, name)
 	printPerfResults([]perfResult{r})
+	if r.Error != "" {
+		return fmt.Errorf("performance measurement failed: %s", r.Error)
+	}
 	return nil
 }
 
@@ -120,7 +143,7 @@ func collectActivePorts() []portInfo {
 		}
 		seen[port] = true
 		if isPortHealthy(port) {
-			active = append(active, portInfo{port: port, profile: name})
+			active = append(active, portInfo{port: port, profile: resolveProfileForPort(port)})
 		}
 	}
 
@@ -158,6 +181,16 @@ func getRunningModel(port int) string {
 }
 
 func isPortHealthy(port int) bool {
+	if endpoint, err := inference.ForPort(port); err == nil && endpoint.Backend == "strata" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		model, err := endpoint.RunningModel(ctx)
+		if err != nil {
+			return false
+		}
+		endpoint.Model = model
+		return endpoint.Ready(ctx) == nil
+	}
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Get(fmt.Sprintf("http://localhost:%d/health", port))
 	if err != nil {
@@ -179,11 +212,18 @@ func benchPort(port int, profile string) perfResult {
 		bin = "container"
 	}
 	result := perfResult{Port: port, Profile: profile, ModelType: pType, SpecType: specType, Binary: bin}
+	if strata.IsProfile(profile) {
+		result.Binary = "strata"
+		result.ModelType = "moe"
+	}
 
 	ui.Info(fmt.Sprintf("Testing %s (port %d)...", profile, port))
 
 	ui.Info("  warmup...")
-	perf.RunSingleBench(port, false)
+	if warmup := perf.RunSingleBench(port, false); warmup.Error != "" {
+		result.Error = warmup.Error
+		return result
+	}
 
 	ttft, model := perf.MeasureTTFT(port)
 	result.TTFT = ttft
@@ -198,12 +238,23 @@ func benchPort(port int, profile string) perfResult {
 
 	ui.Info(fmt.Sprintf("  think (%d runs)...", perf.Iterations))
 	result.Think = perf.RunBench(port, true)
+	if result.NoThink.Error != "" {
+		result.Error = result.NoThink.Error
+	}
+	if result.Think.Error != "" {
+		result.Error = result.Think.Error
+	}
+	if result.TTFT == 0 {
+		result.Error = "stream returned no content for TTFT"
+	}
 
 	modelFile := result.Model
 	if modelFile == "" {
 		modelFile = viper.GetString(profileKey + ".model")
 	}
-	result.Perplexity = resolvePerplexity(profile, modelFile)
+	if !strata.IsProfile(profile) {
+		result.Perplexity = resolvePerplexity(profile, modelFile)
+	}
 
 	return result
 }
@@ -291,6 +342,12 @@ func fmtPerplexity(p *perf.PerplexityResult) string {
 }
 
 func resolveSpecType(profile string) string {
+	if strata.IsProfile(profile) {
+		if r, err := strata.Resolve(profile, 0); err == nil {
+			return r.Spec()
+		}
+		return "-"
+	}
 	profileKey := fmt.Sprintf("profiles.%s", profile)
 	flags := viper.GetStringSlice(profileKey + ".flags")
 	for i, f := range flags {
