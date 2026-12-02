@@ -79,6 +79,25 @@ func TestReferencedFiles(t *testing.T) {
 	}
 }
 
+func TestReferencedSplitModelProtectsSiblings(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.Set("profiles.split.model", "Qwen-00001-of-00002.gguf")
+	dir := t.TempDir()
+	for _, file := range []string{"Qwen-00001-of-00002.gguf", "Qwen-00002-of-00002.gguf", "old.gguf"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orphans, err := findOrphans(dir, "gguf", referencedFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(orphans) != 1 || filepath.Base(orphans[0].Path) != "old.gguf" {
+		t.Fatalf("unexpected prune candidates: %+v", orphans)
+	}
+}
+
 func TestFindOrphans(t *testing.T) {
 	tests := []struct {
 		name       string

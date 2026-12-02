@@ -3,9 +3,11 @@ package profile
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/spf13/viper"
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,6 +24,11 @@ type ProfileConfig struct {
 }
 
 func addProfileToConfig(name string, pc ProfileConfig) error {
+	unlock, err := lockConfig()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	doc, err := ReadConfigDoc()
 	if err != nil {
 		return err
@@ -37,6 +44,12 @@ func addProfileToConfig(name string, pc ProfileConfig) error {
 		)
 		profilesNode = root.Content[len(root.Content)-1]
 	}
+	if profilesNode.Kind != yaml.MappingNode {
+		return fmt.Errorf("profiles must be a YAML mapping")
+	}
+	if FindMappingKey(profilesNode, name) != nil {
+		return fmt.Errorf("profile %q already exists", name)
+	}
 
 	profileValueNode := buildProfileNode(pc)
 	profilesNode.Content = append(profilesNode.Content,
@@ -48,6 +61,11 @@ func addProfileToConfig(name string, pc ProfileConfig) error {
 }
 
 func removeProfileFromConfig(name string) error {
+	unlock, err := lockConfig()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	doc, err := ReadConfigDoc()
 	if err != nil {
 		return err
@@ -57,6 +75,9 @@ func removeProfileFromConfig(name string) error {
 	profilesNode := FindMappingKey(root, "profiles")
 	if profilesNode == nil {
 		return nil
+	}
+	if profilesNode.Kind != yaml.MappingNode {
+		return fmt.Errorf("profiles must be a YAML mapping")
 	}
 
 	var filtered []*yaml.Node
@@ -209,6 +230,9 @@ func ReadConfigDoc() (*yaml.Node, error) {
 	if len(doc.Content) == 0 {
 		doc.Content = append(doc.Content, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
 	}
+	if doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("configuration must be a YAML mapping")
+	}
 
 	return &doc, nil
 }
@@ -218,7 +242,49 @@ func WriteConfigDoc(doc *yaml.Node) error {
 	if err != nil {
 		return fmt.Errorf("cannot marshal config: %w", err)
 	}
-	return os.WriteFile(ConfigPath(), data, 0644)
+	path, err := filepath.EvalSymlinks(ConfigPath())
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), ".auriga-config-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(temp.Name()) }()
+	defer func() { _ = temp.Close() }()
+	if err := temp.Chmod(info.Mode().Perm()); err != nil {
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
+}
+
+func lockConfig() (func(), error) {
+	path, err := filepath.EvalSymlinks(ConfigPath())
+	if err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("configuration is being edited: %w", err)
+	}
+	return func() { _ = lock.Close() }, nil
 }
 
 func ConfigPath() string {

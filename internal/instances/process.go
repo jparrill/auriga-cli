@@ -231,6 +231,11 @@ func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
 			Backend: "llama-server", PID: proc.pid, Port: port, Model: filepath.Base(model), Binary: filepath.Base(bin),
 			Context: positiveInt(Flag(proc.args, "--ctx-size")), KV: Flag(proc.args, "--cache-type-k"), Vision: &vision, Spec: spec,
 		}
+		for _, flag := range []string{"-m", "--mmproj", "--model-draft"} {
+			if asset := Flag(proc.args, flag); filepath.IsAbs(asset) {
+				p.Assets = append(p.Assets, filepath.Clean(asset))
+			}
+		}
 		s.identifyDirect(ctx, &p, model)
 		result = append(result, p)
 	}

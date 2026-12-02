@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
+	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -48,6 +50,14 @@ func runProfilePrune(dryRun bool) error {
 	mmprojDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))
 
 	referenced := referencedFiles()
+	for _, instance := range instances.Observe(context.Background()).Instances {
+		for _, asset := range instance.Assets {
+			referenced[asset] = true
+			for _, part := range SplitFiles(asset) {
+				referenced[part] = true
+			}
+		}
+	}
 
 	var orphans []orphanedFile
 
@@ -122,6 +132,9 @@ func referencedFiles() map[string]bool {
 		for _, field := range []string{".model", ".mmproj", ".mtp_drafter", ".dflash"} {
 			if v := viper.GetString(key + field); v != "" {
 				refs[v] = true
+				for _, part := range SplitFiles(v) {
+					refs[part] = true
+				}
 			}
 		}
 	}
@@ -135,25 +148,17 @@ func findOrphans(dir, label string, referenced map[string]bool) ([]orphanedFile,
 	}
 
 	var orphans []orphanedFile
-	for _, e := range entries {
-		if strata.ContainsFile(filepath.Join(dir, e.Name())) {
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if strata.ContainsFile(path) || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".gguf") ||
+			referenced[entry.Name()] || referenced[path] {
 			continue
 		}
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gguf") {
-			continue
-		}
-		if referenced[e.Name()] {
-			continue
-		}
-		info, err := e.Info()
+		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		orphans = append(orphans, orphanedFile{
-			Path: filepath.Join(dir, e.Name()),
-			Dir:  label,
-			Size: info.Size(),
-		})
+		orphans = append(orphans, orphanedFile{Path: path, Dir: label, Size: info.Size()})
 	}
 	return orphans, nil
 }

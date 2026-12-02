@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,10 +10,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	bench "github.com/jparrill/auriga-cli/internal/benchmark"
+	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -38,7 +42,7 @@ Examples:
   auriga benchmark download gsm8k --url "https://example.com/gsm8k.jsonl.gz" --description "Grade school math" --format humaneval --language go --compressed`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBenchmarkDownload(args[0])
+			return runBenchmarkDownload(cmd.Context(), args[0])
 		},
 	}
 
@@ -52,7 +56,10 @@ Examples:
 	return cmd
 }
 
-func runBenchmarkDownload(name string) error {
+func runBenchmarkDownload(ctx context.Context, name string) error {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return fmt.Errorf("invalid suite name %q", name)
+	}
 	registry, err := bench.LoadRegistry()
 	if err != nil {
 		return fmt.Errorf("load registry: %w", err)
@@ -73,11 +80,6 @@ func runBenchmarkDownload(name string) error {
 			entry.Runner = entry.Language
 		}
 
-		registry[name] = entry
-		if err := bench.SaveRegistry(registry); err != nil {
-			return fmt.Errorf("save registry: %w", err)
-		}
-		ui.Ok(fmt.Sprintf("Registered suite %q in registry", name))
 		inRegistry = true
 	}
 
@@ -104,19 +106,35 @@ func runBenchmarkDownload(name string) error {
 		{Key: "Destination", Value: suiteDir},
 	}
 
-	confirmed, err := ui.ConfirmOperationOrdered("Download Suite", params, "", false)
+	if config.DryRun {
+		ui.Info(fmt.Sprintf("[dry-run] Download suite %s", name))
+		return nil
+	}
+	confirmed, err := ui.ConfirmOperationOrdered("Download Suite", params, "", config.Yes)
 	if err != nil || !confirmed {
 		return err
 	}
 
-	os.MkdirAll(suiteDir, 0755)
+	if err := os.MkdirAll(suitesDir, 0755); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(suitesDir, ".suite-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
 
 	ui.Info(fmt.Sprintf("Downloading %s...", name))
-	resp, err := http.Get(entry.URL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.URL, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
@@ -128,41 +146,52 @@ func runBenchmarkDownload(name string) error {
 		if err != nil {
 			return fmt.Errorf("cannot decompress: %w", err)
 		}
-		defer gz.Close()
+		defer func() { _ = gz.Close() }()
 		reader = gz
 	}
 
-	problemsPath := filepath.Join(suiteDir, "problems.jsonl")
+	problemsPath := filepath.Join(stage, "problems.jsonl")
 	outFile, err := os.Create(problemsPath)
 	if err != nil {
 		return fmt.Errorf("cannot create file: %w", err)
 	}
-	defer outFile.Close()
-
 	written, err := io.Copy(outFile, reader)
+	closeErr := outFile.Close()
 	if err != nil {
 		return fmt.Errorf("write failed: %w", err)
 	}
 
-	ui.Ok(fmt.Sprintf("Downloaded %d bytes → %s", written, problemsPath))
+	if closeErr != nil {
+		return closeErr
+	}
+	if written == 0 {
+		return fmt.Errorf("suite %q has an empty dataset", name)
+	}
 
 	runner := entry.Runner
 	if runner == "" {
 		runner = entry.Language
 	}
 
-	suiteYaml := fmt.Sprintf(`name: %s
-description: %s
-language: %s
-format: %s
-source: %s
-problems: problems.jsonl
-runner: %s
-`, name, entry.Description, entry.Language, entry.Format, entry.URL, runner)
-
-	yamlPath := filepath.Join(suiteDir, "suite.yaml")
-	os.WriteFile(yamlPath, []byte(suiteYaml), 0644)
-	ui.Ok(fmt.Sprintf("Created %s", yamlPath))
+	data, err := yaml.Marshal(map[string]string{
+		"name": name, "description": entry.Description, "language": entry.Language, "format": entry.Format,
+		"source": entry.URL, "problems": "problems.jsonl", "runner": runner,
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(stage, "suite.yaml"), data, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, suiteDir); err != nil {
+		return fmt.Errorf("publish suite %q: %w", name, err)
+	}
+	ui.Ok(fmt.Sprintf("Downloaded %d bytes → %s", written, suiteDir))
+	if downloadURL != "" {
+		if err := bench.AddRegistryEntry(name, entry); err != nil {
+			return fmt.Errorf("suite %q was installed but could not be registered: %w", name, err)
+		}
+	}
 
 	ui.Ok(fmt.Sprintf("Suite %q ready", name))
 	ui.Info(fmt.Sprintf("Run: auriga benchmark run --suite %s --slot 1", name))

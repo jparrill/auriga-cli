@@ -136,10 +136,15 @@ func SyncProfile(name string) SyncResult {
 
 	mmprojExists := true
 	if mmproj != "" {
-		mmprojPath := filepath.Join(mmprojDir, name, mmproj)
-		mmprojExists = fileExists(mmprojPath)
-
-		if mmprojExists && repo != "" {
+		mmprojPath := existingProjector(mmprojDir, name, mmproj)
+		scopedPath := filepath.Join(mmprojDir, name, mmproj)
+		switch {
+		case mmprojPath == "":
+			mmprojExists = false
+		case mmprojPath != scopedPath:
+			// A generic flat filename may belong to a different profile.
+			mmprojExists = repo != "" && verifyFileIntegrity(name, mmproj, mmprojPath, repo, repoFilename(mmproj, repo), true)
+		case repo != "":
 			originalName := repoFilename(mmproj, repo)
 			mmprojExists = verifyFile(name, mmproj, mmprojPath, repo, originalName)
 		}
@@ -448,6 +453,18 @@ func verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename
 func MmprojPath(profileName, mmprojFile string) string {
 	mmprojDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))
 	return filepath.Join(mmprojDir, profileName, mmprojFile)
+}
+
+func existingProjector(dir, profile, filename string) string {
+	if filename == "" {
+		return ""
+	}
+	for _, path := range []string{filepath.Join(dir, profile, filename), filepath.Join(dir, filename)} {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return ""
 }
 
 func fileExists(path string) bool {

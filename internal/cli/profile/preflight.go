@@ -46,18 +46,7 @@ func resolveProfilePreflight(name string, ctxSize, slot int, missingCommand stri
 	ggufDir := config.ExpandHome(viper.GetString("llama_server.gguf_dir"))
 	mmprojDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))
 	mmprojFile := viper.GetString(profileKey + ".mmproj")
-	mmprojPath := ""
-	if mmprojFile != "" {
-		mmprojPath = filepath.Join(mmprojDir, name, mmprojFile)
-		if _, err := os.Stat(mmprojPath); err != nil {
-			legacyPath := filepath.Join(mmprojDir, mmprojFile)
-			if _, legacyErr := os.Stat(legacyPath); legacyErr == nil {
-				mmprojPath = legacyPath
-			} else {
-				mmprojPath = ""
-			}
-		}
-	}
+	mmprojPath := existingProjector(mmprojDir, name, mmprojFile)
 
 	preflight := profilePreflight{
 		Name:           name,

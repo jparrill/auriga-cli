@@ -130,6 +130,11 @@ func runModelEnsure(backend, profileName string) error {
 		if len(profiles) > 0 {
 			results := profile.SyncAllProfiles()
 			profile.PrintSyncSummary(results)
+			for _, result := range results {
+				if result.Status == "fail" {
+					return fmt.Errorf("profile ensure failed: %s: %s", result.Name, result.Detail)
+				}
+			}
 		}
 	}
 

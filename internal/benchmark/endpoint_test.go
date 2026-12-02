@@ -95,6 +95,7 @@ func TestEndpointBenchmark(t *testing.T) {
 				data, err := json.Marshal([]Result{{Model: tt.resumeModel, Backend: tt.resumeBackend, TaskID: "answer", Success: !tt.resumeFailed}})
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(os.WriteFile(filepath.Join(cfg.ResumeDir, "summary.json"), data, 0600)).To(Succeed())
+				g.Expect(os.Symlink("untouched", filepath.Join(cfg.ResultsDir, "latest"))).To(Succeed())
 			}
 			results, err := RunAll(cfg)
 			if tt.want != "" {
@@ -103,6 +104,10 @@ func TestEndpointBenchmark(t *testing.T) {
 				if tt.warmupFailure {
 					_, err := os.Stat(cfg.ResultsDir)
 					g.Expect(os.IsNotExist(err)).To(BeTrue())
+				} else if tt.resume {
+					target, err := os.Readlink(filepath.Join(cfg.ResultsDir, "latest"))
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(target).To(Equal("untouched"))
 				}
 				return
 			}

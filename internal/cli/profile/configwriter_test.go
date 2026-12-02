@@ -2,6 +2,7 @@ package profile
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -60,6 +61,45 @@ hermes:
 	}
 	if !strings.Contains(result, "--jinja") {
 		t.Error("When adding a profile with flags, flags should appear")
+	}
+}
+
+func TestProfileEditPreservesConfigPermissionsAndLink(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "source.yaml")
+	link := filepath.Join(dir, "config.yaml")
+	const original = "# operator comment\nother: {value: retained}\nprofiles: {}\n"
+	if err := os.WriteFile(target, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	viper.SetConfigFile(link)
+	if err := addProfileToConfig("test", ProfileConfig{Model: "model.gguf"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "# operator comment") || !strings.Contains(string(data), "value: retained") {
+		t.Fatalf("unrelated config changed: %s", data)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("config permissions changed to %o", info.Mode().Perm())
+	}
+	if _, err := os.Readlink(link); err != nil {
+		t.Fatalf("config symlink was replaced: %v", err)
+	}
+	if err := addProfileToConfig("test", ProfileConfig{Model: "other.gguf"}); err == nil {
+		t.Fatal("duplicate profile edit succeeded")
 	}
 }
 

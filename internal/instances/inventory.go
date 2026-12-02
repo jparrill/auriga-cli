@@ -25,6 +25,7 @@ type Instance struct {
 	Port, PID, Context     int
 	KV, Spec               string
 	Vision                 *bool
+	Assets                 []string
 	Health, Management     string
 	Endpoint               inference.Endpoint
 	Owner                  *Owner
