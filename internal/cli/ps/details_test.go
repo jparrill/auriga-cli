@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jparrill/auriga-cli/internal/instances"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/viper"
 )
@@ -69,10 +70,10 @@ func TestLlamaDetails(t *testing.T) {
 			viper.Set("profiles.original.model", "model.gguf")
 			viper.Set("profiles.original.dflash", "inactive.gguf")
 
-			procs := checkLlamaServers()
+			procs := instances.Observe(t.Context()).Instances
 			g.Expect(procs).To(HaveLen(1))
-			g.Expect(procs[0].SpecType).To(Equal(tt.spec))
-			g.Expect(procs[0].Extra).To(Equal(tt.details))
+			g.Expect(procs[0].Spec).To(Equal(tt.spec))
+			g.Expect(statusRow(procs[0]).Extra).To(Equal(tt.details))
 		})
 	}
 }
@@ -109,19 +110,19 @@ func TestVLLMDetails(t *testing.T) {
 			viper.Set("llama_server.host", srv.URL)
 			t.Setenv("PROCESS_LINE", fmt.Sprintf("123 /bin/vllm serve /models/live --port %s --max-model-len=65536 --kv-cache-dtype fp8", port))
 			g.Expect(os.WriteFile(filepath.Join(home, "ps"), []byte("#!/bin/sh\nprintf '%s\\n' \"$PROCESS_LINE\"\n"), 0700)).To(Succeed())
-			var procs []processInfo
 			if tt.container {
 				viper.Set("vllm.container_prefix", "test-vllm")
 				t.Setenv("CONTAINER_NAME", "test-vllm-"+port)
 				g.Expect(os.WriteFile(filepath.Join(home, "podman"), []byte("#!/bin/sh\ncase \"$1\" in\nps) printf '%s\\n' \"$CONTAINER_NAME\" ;;\ninspect) printf '123\\n' ;;\nesac\n"), 0700)).To(Succeed())
-				procs = checkVLLMContainers()
+				t.Setenv("PROCESS_LINE", "")
 			} else {
+				viper.Set("profiles.live.backend", "vllm")
 				viper.Set("profiles.live.model_dir", "/models/live")
 				viper.Set("profiles.live.ctx_size", 131072)
-				procs = checkVLLMNative()
 			}
+			procs := instances.Observe(t.Context()).Instances
 			g.Expect(procs).To(HaveLen(1))
-			g.Expect(procs[0].Extra).To(Equal(tt.details))
+			g.Expect(statusRow(procs[0]).Extra).To(Equal(tt.details))
 		})
 	}
 }

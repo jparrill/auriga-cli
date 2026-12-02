@@ -1,0 +1,309 @@
+package instances
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jparrill/auriga-cli/internal/inference"
+	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/systemd"
+)
+
+type process struct {
+	pid  int
+	args []string
+}
+
+func command(ctx context.Context, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+func processes(ctx context.Context, name string, args ...string) []process {
+	output, err := command(ctx, name, args...)
+	if err != nil {
+		return nil
+	}
+	var result []process
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 1 {
+			pid := positiveInt(fields[0])
+			if pid > 0 {
+				argv := fields[1:]
+				// Process reports flatten argument boundaries. Linux procfs preserves them,
+				// including paths with spaces and values that resemble flags.
+				if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && len(data) > 0 {
+					argv = strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
+				}
+				result = append(result, process{pid: pid, args: argv})
+			}
+		}
+	}
+	return result
+}
+
+func processStartTime(pid int) string {
+	data, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	text := string(data)
+	end := strings.LastIndexByte(text, ')')
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Fields(text[end+1:])
+	if len(fields) <= 19 {
+		return ""
+	}
+	return fields[19]
+}
+
+func (o Owner) VerifyProcess() bool {
+	return o.PID > 0 && o.StartTime != "" && processStartTime(o.PID) == o.StartTime
+}
+
+func (o Owner) ProcessArgs() ([]string, error) {
+	if !o.VerifyProcess() {
+		return nil, fmt.Errorf("process %d could not be verified", o.PID)
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", o.PID))
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimRight(string(data), "\x00"), "\x00"), nil
+}
+
+func unitFields(ctx context.Context, unit string) map[string]string {
+	out, err := command(ctx, "systemctl", "--user", "show", unit,
+		"--property=MainPID,Description,ActiveState,ControlGroup")
+	if err != nil {
+		return nil
+	}
+	fields := make(map[string]string)
+	for line := range strings.SplitSeq(out, "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			fields[name] = value
+		}
+	}
+	return fields
+}
+
+func profileInUnit(description, prefix string) string {
+	if name, ok := strings.CutPrefix(description, prefix); ok && strings.HasSuffix(name, ")") {
+		return strings.TrimSuffix(name, ")")
+	}
+	return ""
+}
+
+func (s snapshot) identifyDirect(ctx context.Context, p *Instance, modelPath string) {
+	served := ""
+	p.Endpoint = observeEndpoint(ctx, p)
+	served = p.Endpoint.Model
+	unit := systemd.UnitNameForPort(p.Port)
+	fields := unitFields(ctx, unit)
+	name := ""
+	managed := "process"
+	if p.PID > 0 && fields["ActiveState"] == "active" && positiveInt(fields["MainPID"]) == p.PID {
+		name = profileInUnit(fields["Description"], "Auriga llama-server (profile: ")
+		managed = "systemd"
+	} else if p.PID > 0 && recordedDaemon(ctx, p.Port, p.PID) {
+		name = llamaserver.ReadActiveProfile(p.Port)
+		managed = "pid-file"
+	}
+	p.Profile, p.Type = s.profileForLaunch(*p, name, modelPath, served)
+	if p.Profile == "" && name != "" && managed == "pid-file" {
+		p.Profile, p.Type = s.profileForLaunch(*p, "", modelPath, served)
+		name = ""
+	}
+	p.Management = "process"
+	if p.Profile != "" && name != "" && (managed == "systemd" || (served != "" && processStartTime(p.PID) != "")) {
+		p.Management = managed
+		p.Owner = &Owner{PID: p.PID, StartTime: processStartTime(p.PID)}
+		if managed == "systemd" {
+			p.Owner.Unit = unit
+		}
+	}
+}
+
+func recordedDaemon(ctx context.Context, port, pid int) bool {
+	path := fmt.Sprintf("/tmp/auriga-llama-server-%d.pid", port)
+	record, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = record.Close() }()
+	info, err := record.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 32 {
+		return false
+	}
+	var recordedPID int
+	if _, err := fmt.Fscan(record, &recordedPID); err != nil || recordedPID != pid {
+		return false
+	}
+	boot, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return false
+	}
+	var bootTime int64
+	for line := range strings.SplitSeq(string(boot), "\n") {
+		if value, ok := strings.CutPrefix(line, "btime "); ok {
+			bootTime, _ = strconv.ParseInt(value, 10, 64)
+			break
+		}
+	}
+	rate, _ := command(ctx, "getconf", "CLK_TCK")
+	ticksPerSecond, _ := strconv.ParseInt(rate, 10, 64)
+	startTicks, _ := strconv.ParseInt(processStartTime(pid), 10, 64)
+	if bootTime <= 0 || ticksPerSecond <= 0 || startTicks <= 0 {
+		return false
+	}
+	start := time.Unix(bootTime, (startTicks/ticksPerSecond)*int64(time.Second)+(startTicks%ticksPerSecond)*int64(time.Second)/ticksPerSecond)
+	return !info.ModTime().Before(start)
+}
+
+func observeEndpoint(ctx context.Context, p *Instance) inference.Endpoint {
+	p.Health = "unknown"
+	if p.Port < 1 || p.Port > 65535 {
+		return inference.Endpoint{}
+	}
+	e, err := inference.ForProfile("", p.Port)
+	if err != nil {
+		p.Health = "unreachable"
+		return inference.Endpoint{}
+	}
+	e.Backend = p.Backend
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := e.Ready(ctx); err != nil {
+		p.Health = "unreachable"
+		return e
+	}
+	model, err := e.RunningModel(ctx)
+	if err != nil {
+		p.Health = "unverified"
+		return e
+	}
+	e.Model, p.Health = model, "healthy"
+	return e
+}
+
+type llamaObserver struct{}
+
+func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
+	var result []Instance
+	knownBins := llamaserver.AllBinPaths()
+	candidates := processes(ctx, "pgrep", "-a", "llama-server")
+	// With a custom executable the process name need not contain llama-server.
+	for _, binary := range knownBins {
+		base := filepath.Base(binary)
+		if binary != "" && !strings.Contains(base, "llama-server") {
+			candidates = append(candidates, processes(ctx, "pgrep", "-a", base)...)
+		}
+	}
+	seen := map[int]bool{}
+	for _, proc := range candidates {
+		if seen[proc.pid] {
+			continue
+		}
+		bin, model := proc.args[0], Flag(proc.args, "-m")
+		recognized := strings.HasPrefix(filepath.Base(bin), "llama-server")
+		for _, known := range knownBins {
+			recognized = recognized || (known != "" && filepath.Base(bin) == filepath.Base(known))
+		}
+		if !recognized || model == "" {
+			continue
+		}
+		seen[proc.pid] = true
+		vision := Flag(proc.args, "--mmproj") != ""
+		spec := llamaserver.SpecLabel(Flag(proc.args, "--spec-type"))
+		if spec == "" && Flag(proc.args, "--model-draft") != "" {
+			spec = "draft"
+		}
+		port := positiveInt(Flag(proc.args, "--port"))
+		p := Instance{
+			Backend: "llama-server", PID: proc.pid, Port: port, Model: filepath.Base(model), Binary: filepath.Base(bin),
+			Context: positiveInt(Flag(proc.args, "--ctx-size")), KV: Flag(proc.args, "--cache-type-k"), Vision: &vision, Spec: spec,
+		}
+		s.identifyDirect(ctx, &p, model)
+		result = append(result, p)
+	}
+	return result
+}
+
+func portSuffix(name, prefix string) int {
+	if suffix, ok := strings.CutPrefix(name, prefix+"-"); ok {
+		return positiveInt(suffix)
+	}
+	return 0
+}
+
+type vllmObserver struct{}
+
+func (vllmObserver) observe(ctx context.Context, s snapshot) []Instance {
+	var result []Instance
+	prefix := llamaserver.VLLMContainerPrefix()
+	names, _ := command(ctx, "podman", "ps", "--filter", "name="+prefix, "--format", "{{.Names}}")
+	for name := range strings.FieldsSeq(names) {
+		port := portSuffix(name, prefix)
+		if port == 0 {
+			continue
+		}
+		rawPID, _ := command(ctx, "podman", "inspect", "--format", "{{.State.Pid}}", name)
+		p := Instance{Backend: "vllm", Port: port, PID: positiveInt(rawPID), Binary: "container", Management: "container"}
+		p.Endpoint = observeEndpoint(ctx, &p)
+		p.Profile, p.Type = s.profileForLaunch(p, "", "", p.Endpoint.Model)
+		p.Model = p.Endpoint.Model
+		unit := systemd.UnitNameForPort(port)
+		fields := unitFields(ctx, unit)
+		cgroup, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", p.PID))
+		group := fields["ControlGroup"]
+		nameInUnit := profileInUnit(fields["Description"], "Auriga llama-server (profile: ")
+		if p.Profile != "" && p.Profile == nameInUnit && fields["ActiveState"] == "active" &&
+			p.PID > 0 && group != "" && strings.Contains(string(cgroup), ":"+group+"/") {
+			p.Owner = &Owner{Unit: unit, Container: name, PID: p.PID, StartTime: processStartTime(p.PID)}
+			p.Management = "systemd"
+		}
+		result = append(result, p)
+	}
+	for _, proc := range processes(ctx, "ps", "-eo", "pid,args") {
+		var model string
+		for index := 0; index+2 < len(proc.args) && index < 2; index++ {
+			bin := filepath.Base(proc.args[index])
+			if bin == "vllm" && proc.args[index+1] == "serve" {
+				model = proc.args[index+2]
+				break
+			}
+		}
+		if model == "" {
+			continue
+		}
+		port := positiveInt(Flag(proc.args, "--port"))
+		if port == 0 {
+			continue
+		}
+		p := Instance{Backend: "vllm", PID: proc.pid, Port: port, Model: filepath.Base(model), Binary: "vllm (native)",
+			Context: positiveInt(Flag(proc.args, "--max-model-len")), KV: Flag(proc.args, "--kv-cache-dtype")}
+		s.identifyDirect(ctx, &p, model)
+		if p.Owner == nil && len(result) > 0 {
+			duplicate := false
+			for _, existing := range result {
+				if existing.Port == port && existing.PID == p.PID {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
+		}
+		result = append(result, p)
+	}
+	return result
+}

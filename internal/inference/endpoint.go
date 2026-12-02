@@ -34,6 +34,15 @@ func ForRuntime(r strata.Runtime) Endpoint {
 }
 
 func ForProfile(name string, port int) (Endpoint, error) {
+	return forProfile(name, port, true)
+}
+
+// ForConfiguredProfile resolves the desired endpoint without selecting saved runtime state.
+func ForConfiguredProfile(name string, port int) (Endpoint, error) {
+	return forProfile(name, port, false)
+}
+
+func forProfile(name string, port int, useSaved bool) (Endpoint, error) {
 	p := "profiles." + name + "."
 	e := Endpoint{Backend: viper.GetString(p + "backend")}
 	if e.Backend == "" {
@@ -48,7 +57,7 @@ func ForProfile(name string, port int) (Endpoint, error) {
 	if port < 1 || port > 65535 {
 		return e, fmt.Errorf("invalid inference port %d", port)
 	}
-	if e.Backend == "strata" && strata.ActiveProfile(port) == name && strata.Active(port) {
+	if useSaved && e.Backend == "strata" && strata.ActiveProfile(port) == name && strata.Active(port) {
 		r, err := strata.Previous(name, port)
 		if err != nil {
 			return e, err

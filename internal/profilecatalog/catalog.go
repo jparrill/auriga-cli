@@ -18,6 +18,7 @@ import (
 
 type Profile struct {
 	Name, Backend, Type, Repo string
+	AssetPath                 string
 	Port                      int
 	Flags                     []string
 	Metadata
@@ -101,9 +102,38 @@ func List(settings *viper.Viper) []Profile {
 				p.Model = filepath.Base(input.ModelDir)
 			}
 		}
+		switch p.Backend {
+		case "llama-server":
+			if input.Model != "" {
+				p.AssetPath = filepath.Join(config.ExpandHome(settings.GetString("llama_server.gguf_dir")), input.Model)
+			}
+		default:
+			p.AssetPath = config.ExpandHome(input.ModelDir)
+		}
 		profiles = append(profiles, p)
 	}
 	return profiles
+}
+
+// MatchesServed compares the network model ID with configured identity candidates.
+// Callers must still disambiguate profiles and verify ownership independently.
+func (p Profile) MatchesServed(id string) bool {
+	if id == "" {
+		return false
+	}
+	if p.Backend == "strata" {
+		return id == p.Model
+	}
+	for i, flag := range p.Flags {
+		if (flag == "--alias" || flag == "--served-model-name") && i+1 < len(p.Flags) && p.Flags[i+1] == id {
+			return true
+		}
+		if key, value, ok := strings.Cut(flag, "="); ok && (key == "--alias" || key == "--served-model-name") && value == id {
+			return true
+		}
+	}
+	return id == p.AssetPath || id == p.Model || id == p.Name ||
+		(p.AssetPath != "" && id == filepath.Base(p.AssetPath))
 }
 
 type llamaDescriber struct{ defaultBin string }
