@@ -66,7 +66,7 @@ func UnitPathForPort(port int) (string, error) {
 	return filepath.Join(dir, UnitNameForPort(port)), nil
 }
 
-func Install(port int, content string) error {
+func Install(ctx context.Context, port int, content string) error {
 	dir, err := UnitDir()
 	if err != nil {
 		return err
@@ -75,38 +75,45 @@ func Install(port int, content string) error {
 		return fmt.Errorf("cannot create systemd user dir: %w", err)
 	}
 	path := filepath.Join(dir, UnitNameForPort(port))
-	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+	temp, err := os.CreateTemp(dir, ".auriga-unit-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(temp.Name()) }()
+	defer func() { _ = temp.Close() }()
+	if _, err := temp.WriteString(content); err != nil {
 		return fmt.Errorf("cannot write service file: %w", err)
 	}
-	return DaemonReload()
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp.Name(), path); err != nil {
+		return err
+	}
+	return DaemonReload(ctx)
 }
 
-func DaemonReload() error {
-	ctx := context.Background()
+func DaemonReload(ctx context.Context) error {
 	_, err := exec.RunCapture(ctx, "systemctl", []string{"--user", "daemon-reload"}, exec.RunOpts{})
 	return err
 }
 
-func Enable(port int) error {
-	ctx := context.Background()
+func Enable(ctx context.Context, port int) error {
 	_, err := exec.RunCapture(ctx, "systemctl", []string{"--user", "enable", UnitNameForPort(port)}, exec.RunOpts{})
 	return err
 }
 
-func Start(port int) error {
-	ctx := context.Background()
+func Start(ctx context.Context, port int) error {
 	_, err := exec.RunCapture(ctx, "systemctl", []string{"--user", "start", UnitNameForPort(port)}, exec.RunOpts{})
 	return err
 }
 
-func Stop(port int) error {
-	ctx := context.Background()
+func Stop(ctx context.Context, port int) error {
 	_, err := exec.RunCapture(ctx, "systemctl", []string{"--user", "stop", UnitNameForPort(port)}, exec.RunOpts{})
 	return err
 }
 
-func Disable(port int) error {
-	ctx := context.Background()
+func Disable(ctx context.Context, port int) error {
 	_, err := exec.RunCapture(ctx, "systemctl", []string{"--user", "disable", UnitNameForPort(port)}, exec.RunOpts{})
 	return err
 }

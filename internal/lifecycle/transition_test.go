@@ -21,6 +21,7 @@ type testEnvironment struct {
 	stopError     error
 	restoreError  error
 	stopClears    bool
+	cancelOnStop  context.CancelFunc
 	restored      *instances.Instance
 }
 
@@ -36,7 +37,10 @@ func (e *testEnvironment) Inspect(_ context.Context, port int) ([]instances.Inst
 
 func (e *testEnvironment) Recovery(_ context.Context, p instances.Instance) (Launch, error) {
 	e.calls = append(e.calls, "prepare "+p.Profile)
-	return testLaunch(func(context.Context) error {
+	return testLaunch(func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		e.calls = append(e.calls, "restore "+p.Profile)
 		e.restored = &p
 		return e.restoreError
@@ -46,7 +50,16 @@ func (e *testEnvironment) Recovery(_ context.Context, p instances.Instance) (Lau
 func (e *testEnvironment) Stop(_ context.Context, p instances.Instance) error {
 	e.calls = append(e.calls, "stop "+p.Profile)
 	if e.stopClears {
-		e.active = nil
+		var remaining []instances.Instance
+		for _, other := range e.active {
+			if other.Port != p.Port {
+				remaining = append(remaining, other)
+			}
+		}
+		e.active = remaining
+	}
+	if e.cancelOnStop != nil {
+		e.cancelOnStop()
 	}
 	return e.stopError
 }
@@ -57,6 +70,7 @@ func TestSlotReplacement(t *testing.T) {
 		name                           string
 		changed, unmanaged, ambiguous  bool
 		recovery, stop, start, restore error
+		partialStop, cancelled         bool
 		wantErr                        string
 		calls                          []string
 	}{
@@ -83,6 +97,16 @@ func TestSlotReplacement(t *testing.T) {
 		{
 			name: "When the previous instance cannot be stopped, it should not start a replacement",
 			stop: failed, wantErr: "stop previous", calls: []string{"prepare previous", "stop previous"},
+		},
+		{
+			name: "When stopping fails after the port is released, it should restore the previous launch",
+			stop: failed, partialStop: true, wantErr: "restored previous",
+			calls: []string{"prepare previous", "stop previous", "restore previous"},
+		},
+		{
+			name:      "When cancellation follows stopping, it should restore with a separate context",
+			cancelled: true, wantErr: "restored previous",
+			calls: []string{"prepare previous", "stop previous", "start replacement", "restore previous"},
 		},
 		{
 			name:  "When replacement readiness fails, it should restore the prior launch",
@@ -113,13 +137,22 @@ func TestSlotReplacement(t *testing.T) {
 			env := testEnvironment{
 				active:        []instances.Instance{current, {Port: port + 1, Profile: "other"}},
 				recoveryError: tt.recovery, stopError: tt.stop, restoreError: tt.restore,
+				stopClears: tt.stop == nil || tt.partialStop,
 			}
 			if tt.ambiguous {
 				env.active = append(env.active, current)
 			}
 			slot := Slot{Port: port, Env: &env}
-			err = slot.Apply(t.Context(), &approved, testLaunch(func(context.Context) error {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tt.cancelled {
+				env.cancelOnStop = cancel
+			}
+			err = slot.Apply(ctx, &approved, testLaunch(func(ctx context.Context) error {
 				env.calls = append(env.calls, "start replacement")
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				return tt.start
 			}))
 			if tt.wantErr == "" {
@@ -128,8 +161,39 @@ func TestSlotReplacement(t *testing.T) {
 				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
 			}
 			g.Expect(env.calls).To(Equal(tt.calls))
+			g.Expect(env.active).To(ContainElement(HaveField("Profile", "other")))
 		})
 	}
+}
+
+func TestSlotSerializesConcurrentStarts(t *testing.T) {
+	t.Run("When a launch holds the selected slot, it should reject concurrent mutation of that slot", func(t *testing.T) {
+		g := NewWithT(t)
+		t.Setenv("HOME", t.TempDir())
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		g.Expect(err).NotTo(HaveOccurred())
+		port := listener.Addr().(*net.TCPAddr).Port
+		g.Expect(listener.Close()).To(Succeed())
+		slot := Slot{Port: port, Env: &testEnvironment{}}
+		entered, release := make(chan struct{}), make(chan struct{})
+		result := make(chan error, 1)
+		defer func() {
+			close(release)
+			g.Eventually(result).Should(Receive(Succeed()))
+		}()
+		go func() {
+			result <- slot.Apply(t.Context(), nil, testLaunch(func(context.Context) error {
+				close(entered)
+				<-release
+				return nil
+			}))
+		}()
+		g.Eventually(entered).Should(BeClosed())
+		err = slot.Apply(t.Context(), nil, testLaunch(func(context.Context) error {
+			return errors.New("competing launch started")
+		}))
+		g.Expect(err).To(MatchError(ContainSubstring("cannot lock port")))
+	})
 }
 
 func TestSlotExperiment(t *testing.T) {

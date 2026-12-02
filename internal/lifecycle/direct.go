@@ -52,8 +52,19 @@ func (l DirectLaunch) Start(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	cleanup := func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		<-done
+		return nil
+	}
 	readyCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -64,14 +75,10 @@ func (l DirectLaunch) Start(ctx context.Context) error {
 		}
 	}()
 	if err := l.wait(readyCtx); err != nil {
-		cleanup := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(cleanup, syscall.ESRCH) {
-			cleanup = nil
-		}
-		return errors.Join(fmt.Errorf("launch failed (log: %s): %w", log.Name(), err), cleanup)
+		return errors.Join(fmt.Errorf("launch failed (log: %s): %w", log.Name(), err), cleanup())
 	}
 	if err := writeDaemonRecord(l.Port, cmd.Process.Pid, l.Profile); err != nil {
-		return errors.Join(err, syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL))
+		return errors.Join(err, cleanup())
 	}
 	return nil
 }
@@ -87,23 +94,28 @@ func (l DirectLaunch) startUnit(ctx context.Context) error {
 			ProfileName: l.Profile, ExecStart: strings.Join(args, " "), Environment: l.Env,
 		})
 	}
-	if err := systemd.Install(l.Port, content); err != nil {
-		return err
+	if err := systemd.Install(ctx, l.Port, content); err != nil {
+		return fmt.Errorf("install unit: %w", err)
 	}
-	if err := systemd.Start(l.Port); err != nil {
-		return errors.Join(err, systemd.Stop(l.Port))
+	cleanup := func(err error) error {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		defer cancel()
+		return errors.Join(err, systemd.Stop(stopCtx, l.Port), systemd.Disable(stopCtx, l.Port))
+	}
+	if err := systemd.Start(ctx, l.Port); err != nil {
+		return cleanup(fmt.Errorf("start unit: %w", err))
 	}
 	if err := l.wait(ctx); err != nil {
-		return errors.Join(err, systemd.Stop(l.Port))
+		return cleanup(err)
 	}
 	var err error
 	if l.UnitEnabled {
-		err = systemd.Enable(l.Port)
+		err = systemd.Enable(ctx, l.Port)
 	} else {
-		err = systemd.Disable(l.Port)
+		err = systemd.Disable(ctx, l.Port)
 	}
 	if err != nil {
-		return errors.Join(err, systemd.Stop(l.Port))
+		return cleanup(fmt.Errorf("set unit enablement: %w", err))
 	}
 	return nil
 }

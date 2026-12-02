@@ -45,25 +45,36 @@ func (s Slot) Apply(ctx context.Context, approved *instances.Instance, launch La
 				return fmt.Errorf("cannot prepare recovery on port %d: %w", s.Port, err)
 			}
 			if err := s.Env.Stop(ctx, *current); err != nil {
-				return fmt.Errorf("stop %s on port %d: %w", current.Profile, s.Port, err)
+				return s.restoreIfVacant(ctx, current, recovery, fmt.Errorf("stop %s on port %d: %w", current.Profile, s.Port, err))
 			}
 		}
 		if err := launch.Start(ctx); err != nil {
-			if recovery == nil {
-				return err
-			}
-			recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-			defer cancel()
-			if availableErr := ensureAvailable(s.Port); availableErr != nil {
-				return errors.Join(err, fmt.Errorf("cannot safely restore %s: %w", current.Profile, availableErr))
-			}
-			if restoreErr := recovery.Start(recoveryCtx); restoreErr != nil {
-				return errors.Join(err, fmt.Errorf("restore %s: %w", current.Profile, restoreErr))
-			}
-			return fmt.Errorf("replacement failed; restored %s on port %d: %w", current.Profile, s.Port, err)
+			return s.restoreIfVacant(ctx, current, recovery, err)
 		}
 		return nil
 	})
+}
+
+func (s Slot) restoreIfVacant(ctx context.Context, previous *instances.Instance, recovery Launch, cause error) error {
+	if recovery == nil {
+		return cause
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
+	current, err := s.occupant(ctx)
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("cannot safely restore %s: %w", previous.Profile, err))
+	}
+	if sameLaunch(previous, current) {
+		return cause
+	}
+	if current != nil {
+		return errors.Join(cause, fmt.Errorf("cannot safely restore %s: port %d has a different occupant", previous.Profile, s.Port))
+	}
+	if err := recovery.Start(ctx); err != nil {
+		return errors.Join(cause, fmt.Errorf("restore %s: %w", previous.Profile, err))
+	}
+	return fmt.Errorf("replacement failed; restored %s on port %d: %w", previous.Profile, s.Port, cause)
 }
 
 func (s Slot) Stop(ctx context.Context, approved instances.Instance) error {
@@ -97,6 +108,7 @@ func (s Slot) Experiment(ctx context.Context, approved *instances.Instance, run 
 				return fmt.Errorf("cannot prepare sweep recovery: %w", err)
 			}
 		}
+		original := current
 		changed := false
 		defer func() {
 			if !changed {
@@ -104,7 +116,7 @@ func (s Slot) Experiment(ctx context.Context, approved *instances.Instance, run 
 			}
 			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 			defer cancel()
-			result = errors.Join(result, s.finishExperiment(restoreCtx, current, recovery))
+			result = errors.Join(result, s.finishExperiment(restoreCtx, current, original, recovery))
 		}()
 		return run(func(profile string, launch Launch) (instances.Instance, error) {
 			observed, err := s.occupant(ctx)
@@ -116,6 +128,11 @@ func (s Slot) Experiment(ctx context.Context, approved *instances.Instance, run 
 			}
 			if current != nil {
 				if err := s.Env.Stop(ctx, *current); err != nil {
+					checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+					defer cancel()
+					if occupant, checkErr := s.occupant(checkCtx); checkErr == nil && occupant == nil {
+						changed, current = true, nil
+					}
 					return instances.Instance{}, err
 				}
 			}
@@ -136,7 +153,7 @@ func (s Slot) Experiment(ctx context.Context, approved *instances.Instance, run 
 	})
 }
 
-func (s Slot) finishExperiment(ctx context.Context, trial *instances.Instance, recovery Launch) error {
+func (s Slot) finishExperiment(ctx context.Context, trial, original *instances.Instance, recovery Launch) error {
 	current, err := s.occupant(ctx)
 	if err != nil {
 		return fmt.Errorf("sweep cleanup: %w", err)
@@ -146,7 +163,7 @@ func (s Slot) finishExperiment(ctx context.Context, trial *instances.Instance, r
 	}
 	if current != nil {
 		if err := s.Env.Stop(ctx, *current); err != nil {
-			return fmt.Errorf("stop sweep trial: %w", err)
+			return s.restoreIfVacant(ctx, original, recovery, fmt.Errorf("stop sweep trial: %w", err))
 		}
 	}
 	if recovery != nil {
