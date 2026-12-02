@@ -43,9 +43,8 @@ func newProfileSwitchCmd() *cobra.Command {
 		Long: `Stop the running server and start it with a new profile.
 Files are verified before switching. Use --persistent to create a systemd
 user service that survives reboots.
-Use --force to replace an Auriga-managed backend occupying the selected slot,
-including when switching between Strata, llama-server, and vLLM.
-Unmanaged listeners are never killed by --force.
+Any Auriga-managed backend can be replaced in the selected slot.
+--force remains accepted for compatibility. Unmanaged listeners are never stopped.
 
 Context size resolves: --ctx-size flag > profile ctx_size > llama_server.ctx_size > 131072.
 
@@ -55,26 +54,20 @@ Examples:
   auriga profile switch qwen3-coder --slot 1 --ctx-size 65536 --persistent`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateSlot(slot); err != nil {
-				return err
-			}
-			if !cmd.Flags().Changed("ctx-size") && !strata.IsProfile(args[0]) {
-				ctxSize = profileCtxSize(args[0])
-			}
-			return RunProfileSwitch(args[0], SwitchOpts{
+			return runManagedProfile(cmd.Context(), args[0], SwitchOpts{
 				Persistent:  persistent,
 				CtxSize:     ctxSize,
 				Slot:        slot,
 				AutoConfirm: config.Yes,
 				Force:       force,
-			})
+			}, true, false)
 		},
 	}
 
 	cmd.Flags().BoolVar(&persistent, "persistent", false, "Create systemd user service for reboot persistence")
 	cmd.Flags().IntVar(&ctxSize, "ctx-size", 0, "Context window size (default from config)")
 	cmd.Flags().IntVar(&slot, "slot", 0, "Slot to run on (1 or 2, required)")
-	cmd.Flags().BoolVar(&force, "force", false, "Stop the Auriga-managed backend occupying the selected slot")
+	cmd.Flags().BoolVar(&force, "force", false, "Compatibility flag; switch replaces only verified Auriga-managed instances")
 
 	return cmd
 }

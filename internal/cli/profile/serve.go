@@ -110,13 +110,7 @@ Examples:
   auriga profile serve gemma4-12b-vision --slot 1 --ctx-size 65536`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := validateSlot(slot); err != nil {
-				return err
-			}
-			if !cmd.Flags().Changed("ctx-size") && !strata.IsProfile(args[0]) {
-				ctxSize = profileCtxSize(args[0])
-			}
-			return runProfileServe(args[0], daemon, ctxSize, slot)
+			return runManagedProfile(cmd.Context(), args[0], SwitchOpts{Slot: slot, CtxSize: ctxSize, AutoConfirm: config.Yes}, false, !daemon)
 		},
 	}
 

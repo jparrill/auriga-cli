@@ -16,6 +16,11 @@ type ServiceConfig struct {
 	Environment []string
 }
 
+// QuoteExecArg keeps an argument intact in a systemd ExecStart line.
+func QuoteExecArg(value string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$", "\n", `\n`, "\r", `\r`).Replace(value) + `"`
+}
+
 func UnitNameForPort(port int) string {
 	return fmt.Sprintf("auriga-llama-server-%d.service", port)
 }

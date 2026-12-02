@@ -20,27 +20,20 @@ import (
 func newProfileStopCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop [profile-name]",
-		Short: "Stop llama-server (all ports or specific profile)",
-		Long: `Stop llama-server instances. Without arguments, stops all instances
-on all known ports. With a profile name, stops only the instance on that
-profile's port.
+		Short: "Stop a named profile or all Auriga-managed slots",
+		Long: `Stop verified Auriga-managed instances in the configured slots.
+With a profile name, stop only that profile's running instance.
 
 Examples:
   auriga profile stop                    # Stop all llama-server instances
   auriga profile stop qwen3.6-vision     # Stop only the MoE instance`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var name string
 			if len(args) == 1 {
-				if strata.IsProfile(args[0]) {
-					return stopStrataProfile(args[0])
-				}
-				port := portForProfileName(args[0])
-				if port == 0 {
-					return fmt.Errorf("profile %q not found — use 'auriga profile stop' to stop all", args[0])
-				}
-				return stopOnPort(port)
+				name = args[0]
 			}
-			return runProfileStopAll()
+			return runManagedStop(cmd.Context(), name)
 		},
 	}
 }

@@ -208,3 +208,20 @@ func TestProfileListConfigErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestPinnedProfileRejectsOtherSlot(t *testing.T) {
+	for _, operation := range []string{"serve", "switch"} {
+		t.Run("When a pinned profile conflicts with the "+operation+" slot, it should reject before checking assets", func(t *testing.T) {
+			g := NewWithT(t)
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			g.Expect(os.WriteFile(path, []byte(`profiles:
+  pinned: {model: missing.gguf, port: 8090}
+`), 0600)).To(Succeed())
+			cmd := NewRootCmd()
+			cmd.SetArgs([]string{"--config", path, "--yes", "profile", operation, "pinned", "--slot", "2"})
+			g.Expect(cmd.Execute()).To(MatchError(ContainSubstring("pinned to port 8090, incompatible with slot 2")))
+		})
+	}
+}

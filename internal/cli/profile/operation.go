@@ -1,0 +1,166 @@
+package profile
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/jparrill/auriga-cli/internal/config"
+	"github.com/jparrill/auriga-cli/internal/instances"
+	"github.com/jparrill/auriga-cli/internal/lifecycle"
+	"github.com/jparrill/auriga-cli/internal/profilecatalog"
+	"github.com/jparrill/auriga-cli/internal/ui"
+	"github.com/spf13/viper"
+)
+
+func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replace, foreground bool) error {
+	if err := validateSlot(opts.Slot); err != nil {
+		return err
+	}
+	port := config.SlotPort(opts.Slot)
+	if port > 65535 || config.SlotPort(1) == config.SlotPort(2) {
+		return fmt.Errorf("inference slots must have distinct valid ports")
+	}
+	profiles := profilecatalog.List(viper.GetViper())
+	var selected profilecatalog.Profile
+	for _, profile := range profiles {
+		if profile.Name == name {
+			selected = profile
+			break
+		}
+	}
+	if selected.Name == "" {
+		return fmt.Errorf("profile %q not found — run: auriga profile list", name)
+	}
+	if viper.IsSet("profiles."+name+".port") && selected.Port != port {
+		return fmt.Errorf("profile %q is pinned to port %s, incompatible with slot %d (port %d)", name, ui.FormatPort(selected.Port), opts.Slot, port)
+	}
+	provider := launchProviders[selected.Backend]
+	if provider == nil {
+		return fmt.Errorf("profile %q has unsupported backend %q", name, selected.Backend)
+	}
+	contextSize := opts.CtxSize
+	if contextSize <= 0 {
+		contextSize = profileCtxSize(name)
+	}
+	if selected.Backend == "strata" && opts.CtxSize == 0 {
+		contextSize = viper.GetInt("profiles." + name + ".ctx_size")
+		if contextSize <= 0 {
+			contextSize = 131072
+		}
+	}
+	launch, err := provider.prepare(launchRequest{profile: selected, slot: opts.Slot, context: contextSize,
+		persistent: opts.Persistent, verify: !config.DryRun})
+	if err != nil {
+		return err
+	}
+	title := "Start inference profile"
+	if replace {
+		title = "Switch inference profile"
+	}
+	mode := "daemon"
+	if opts.Persistent {
+		mode = "persistent (systemd)"
+	} else if foreground {
+		mode = "foreground"
+	}
+	params := []ui.OrderedParam{
+		{Key: "Profile", Value: name}, {Key: "Backend", Value: selected.Backend},
+		{Key: "Model", Value: ui.ValueOrDash(selected.Model)}, {Key: "Mode", Value: mode},
+		{Key: "Slot", Value: strconv.Itoa(opts.Slot)}, {Key: "Port", Value: strconv.Itoa(port)},
+		{Key: "Binary", Value: ui.ValueOrDash(selected.Binary)}, {Key: "Context", Value: strconv.Itoa(contextSize)},
+	}
+	if config.DryRun {
+		ui.Info(fmt.Sprintf("[dry-run] %s: %s (%s) on slot %d (port %d)", title, name, selected.Backend, opts.Slot, port))
+		return nil
+	}
+	env := managedEnvironment{profiles}
+	active, err := env.Inspect(ctx, port)
+	if err != nil {
+		return err
+	}
+	var approved *instances.Instance
+	switch len(active) {
+	case 0:
+	case 1:
+		if !replace {
+			return fmt.Errorf("port %d already has a running instance — use auriga profile switch", port)
+		}
+		if active[0].Owner == nil {
+			return fmt.Errorf("port %d is occupied by an unmanaged %s instance", port, active[0].Backend)
+		}
+		approved = &active[0]
+		params = append(params, ui.OrderedParam{Key: "Replacing", Value: fmt.Sprintf("%s (%s)", approved.Profile, approved.Backend)})
+	default:
+		return fmt.Errorf("ambiguous occupants on port %d", port)
+	}
+	if !opts.Quiet {
+		confirmed, err := ui.ConfirmOperationOrdered(title, params, "", opts.AutoConfirm)
+		if err != nil || !confirmed {
+			return err
+		}
+	}
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	slot := lifecycle.Slot{Port: port, Env: env}
+	if err := slot.Apply(ctx, approved, launch); err != nil {
+		return err
+	}
+	if !opts.Quiet {
+		ui.Ok(fmt.Sprintf("%s (%s) ready on port %d", name, selected.Backend, port))
+	}
+	if foreground {
+		owner, err := instances.Observe(context.WithoutCancel(ctx)).ForPort(port)
+		if err != nil {
+			return err
+		}
+		if owner.Owner == nil || owner.Profile != name {
+			return fmt.Errorf("could not identify the foreground launch on port %d", port)
+		}
+		<-ctx.Done()
+		stopCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		defer done()
+		return slot.Stop(stopCtx, owner)
+	}
+	return nil
+}
+
+func runManagedStop(ctx context.Context, name string) error {
+	inventory := instances.Observe(ctx)
+	var targets []instances.Instance
+	if name != "" {
+		instance, err := inventory.ForProfile(name)
+		if err != nil {
+			return err
+		}
+		targets = append(targets, instance)
+	} else {
+		for _, instance := range inventory.Instances {
+			if inventory.Slot(instance.Port) != 0 && instance.Owner != nil {
+				targets = append(targets, instance)
+			}
+		}
+	}
+	var failures []error
+	for _, instance := range targets {
+		if inventory.Slot(instance.Port) == 0 || instance.Owner == nil {
+			failures = append(failures, fmt.Errorf("profile %q is outside the managed slots or is not owned by Auriga", instance.Profile))
+			continue
+		}
+		if config.DryRun {
+			ui.Info(fmt.Sprintf("[dry-run] Stop %s on port %d", instance.Profile, instance.Port))
+			continue
+		}
+		slot := lifecycle.Slot{Port: instance.Port, Env: managedEnvironment{}}
+		if err := slot.Stop(ctx, instance); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		ui.Ok(fmt.Sprintf("Stopped %s on port %d", instance.Profile, instance.Port))
+	}
+	return errors.Join(failures...)
+}

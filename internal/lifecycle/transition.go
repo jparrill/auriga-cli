@@ -1,0 +1,137 @@
+// Package lifecycle coordinates replacement of an owned inference slot.
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/jparrill/auriga-cli/internal/instances"
+	"golang.org/x/sys/unix"
+)
+
+type Launch interface {
+	Start(context.Context) error
+}
+
+type Environment interface {
+	Inspect(context.Context, int) ([]instances.Instance, error)
+	Recovery(context.Context, instances.Instance) (Launch, error)
+	Stop(context.Context, instances.Instance) error
+}
+
+type Slot struct {
+	Port int
+	Env  Environment
+}
+
+func (s Slot) Apply(ctx context.Context, approved *instances.Instance, launch Launch) error {
+	return withLock(ctx, s.Port, func() error {
+		current, err := s.occupant(ctx)
+		if err != nil {
+			return err
+		}
+		if !sameLaunch(approved, current) {
+			return fmt.Errorf("occupant of port %d changed; repeat the operation to review the new state", s.Port)
+		}
+		var recovery Launch
+		if current != nil {
+			recovery, err = s.Env.Recovery(ctx, *current)
+			if err != nil {
+				return fmt.Errorf("cannot prepare recovery on port %d: %w", s.Port, err)
+			}
+			if err := s.Env.Stop(ctx, *current); err != nil {
+				return fmt.Errorf("stop %s on port %d: %w", current.Profile, s.Port, err)
+			}
+		}
+		if err := launch.Start(ctx); err != nil {
+			if recovery == nil {
+				return err
+			}
+			recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			if availableErr := ensureAvailable(s.Port); availableErr != nil {
+				return errors.Join(err, fmt.Errorf("cannot safely restore %s: %w", current.Profile, availableErr))
+			}
+			if restoreErr := recovery.Start(recoveryCtx); restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("restore %s: %w", current.Profile, restoreErr))
+			}
+			return fmt.Errorf("replacement failed; restored %s on port %d: %w", current.Profile, s.Port, err)
+		}
+		return nil
+	})
+}
+
+func (s Slot) Stop(ctx context.Context, approved instances.Instance) error {
+	return withLock(ctx, s.Port, func() error {
+		current, err := s.occupant(ctx)
+		if err != nil {
+			return err
+		}
+		if !sameLaunch(&approved, current) {
+			return fmt.Errorf("occupant of port %d changed; refusing to stop it", s.Port)
+		}
+		return s.Env.Stop(ctx, *current)
+	})
+}
+
+func (s Slot) occupant(ctx context.Context) (*instances.Instance, error) {
+	active, err := s.Env.Inspect(ctx, s.Port)
+	if err != nil {
+		return nil, err
+	}
+	if len(active) > 1 {
+		return nil, fmt.Errorf("ambiguous occupants on port %d", s.Port)
+	}
+	if len(active) == 1 {
+		if active[0].Owner == nil {
+			return nil, fmt.Errorf("port %d is occupied by an unmanaged %s instance", s.Port, active[0].Backend)
+		}
+		return &active[0], nil
+	}
+	return nil, ensureAvailable(s.Port)
+}
+
+func ensureAvailable(port int) error {
+	// A wildcard bind detects listeners on private/Linux addresses as well as localhost.
+	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return fmt.Errorf("port %d is not available: %w", port, err)
+	}
+	return listener.Close()
+}
+
+func sameLaunch(a, b *instances.Instance) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Owner != nil && b.Owner != nil && *a.Owner == *b.Owner &&
+		a.Backend == b.Backend && a.Profile == b.Profile && a.Port == b.Port
+}
+
+func withLock(ctx context.Context, port int, run func() error) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, ".local", "state", "auriga", "locks")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("port-%d.lock", port)), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return fmt.Errorf("cannot lock port %d: %w", port, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return run()
+}
