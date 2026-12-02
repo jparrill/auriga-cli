@@ -323,7 +323,7 @@ func printLegend() {
 
 func validateProfile(name, ggufDir string) profileValidation {
 	if strata.IsProfile(name) {
-		v := profileValidation{Name: name, Type: "moe"}
+		v := profileValidation{Name: name, Type: profileType(name)}
 		r, err := strata.Resolve(name, 0)
 		if err != nil {
 			v.Errors = append(v.Errors, err.Error())
@@ -356,6 +356,7 @@ func validateProfile(name, ggufDir string) profileValidation {
 		} else if fi, err := os.Stat(modelDir); err != nil || !fi.IsDir() {
 			v.Warnings = append(v.Warnings, fmt.Sprintf("model_dir not found: %s", modelDir))
 		}
+		v.Warnings = append(v.Warnings, "vllm context limit and memory fit are not estimated; qualify on hardware")
 		return v
 	}
 
@@ -428,7 +429,7 @@ func validateProfile(name, ggufDir string) profileValidation {
 			v.Warnings = append(v.Warnings, "dflash set but no dflash_repo or repo for sync")
 		}
 	}
-	if meta.HasMTP || mtpDrafter != "" || containsFlag(flags, "draft-mtp") {
+	if dflash == "" && (meta.HasMTP || mtpDrafter != "" || containsFlag(flags, "draft-mtp")) {
 		v.SpecType = "mtp"
 	}
 	if mtpDrafter != "" {

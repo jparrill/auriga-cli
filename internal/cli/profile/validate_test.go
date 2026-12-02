@@ -733,6 +733,33 @@ func TestValidateProfile_SpecTypeDFlash(t *testing.T) {
 	}
 }
 
+func TestValidateDFlashWithEmbeddedMTP(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	path := writeTestGGUFWithTensors(t, map[string]any{"general.architecture": "test"},
+		[]string{"nextn0.blk.0.ffn_gate.weight"})
+	model := filepath.Base(path)
+	if err := os.Rename(path, filepath.Join(dir, model)); err != nil {
+		t.Fatal(err)
+	}
+	viper.Set("profiles.model.model", model)
+	viper.Set("profiles.model.dflash", "drafter.gguf")
+	if got := validateProfile("model", dir).SpecType; got != "dflash" {
+		t.Fatalf("configured DFlash should not be hidden by dormant MTP weights; got %q", got)
+	}
+}
+
+func TestValidateVLLMReportsUnknownMemory(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.Set("profiles.vllm", map[string]any{"backend": "vllm", "model_dir": t.TempDir(), "type": "moe"})
+	result := validateProfile("vllm", t.TempDir())
+	if result.TotalEst != 0 || !strings.Contains(strings.Join(result.Warnings, " "), "memory fit are not estimated") {
+		t.Fatalf("unavailable memory estimate not explained: %+v", result)
+	}
+}
+
 func TestValidateProfile_DFlashNoRepo(t *testing.T) {
 	viper.Reset()
 	defer viper.Reset()
