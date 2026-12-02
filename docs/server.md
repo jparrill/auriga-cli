@@ -135,28 +135,42 @@ know how to fetch it).
 For the Edge0 Strata backend, local pack validation, authenticated endpoints,
 and rollback behavior, see [strata.md](strata.md).
 
-Auriga manages llama-server instances as systemd user services.
+Auriga manages llama-server, vLLM, and Strata through two shared inference
+slots. `profile list` shows the configured or default port and executable;
+`auriga ps` shows the port, backend, and management mode observed at runtime.
 
 ```bash
-# Start a profile (creates/updates systemd service)
+# Start a background profile in an empty slot
 auriga profile serve qwen3.8-27b-q4 --slot 1 --daemon
 
-# Switch profile on same port (stops old, starts new)
-auriga profile switch qwen3.6-mtp-q4 --slot 1
+# Replace the current managed profile and enable the new service on login
+auriga profile switch qwen3.6-mtp-q4 --slot 1 --persistent
 
-# Stop a profile
-auriga profile stop qwen3.8-27b-q4
+# Stop a named managed profile
+auriga profile stop qwen3.6-mtp-q4
 
-# Stop all instances
+# Stop managed instances in both configured slots
 auriga profile stop
 
 # Check running instances
 auriga ps
 ```
 
+`profile switch` can replace a verified managed instance of any backend.
+An explicitly pinned `profiles.<name>.port` must match the selected slot.
+`--force` is a compatibility flag and cannot override either check. Before
+replacing a managed instance, Auriga prepares its recovery launch so it can
+restore the prior profile if the replacement fails. Inspect the error and
+`auriga ps` to see whether recovery succeeded.
+
+Port 8094 is not a third slot. A legacy instance on that port is outside the
+no-argument `profile stop` scope unless 8094 is configured as a slot port.
+
 ### Systemd services
 
-Services are named `auriga-llama-server-{port}.service` and run as user services (`systemctl --user`).
+Persistent llama-server and vLLM instances use
+`auriga-llama-server-{port}.service`. Persistent Strata instances use
+`auriga-strata-{port}.service`. Both run as user services (`systemctl --user`).
 
 ```bash
 # Check status
@@ -237,15 +251,18 @@ auriga ps
 ## Cleaning Up
 
 ```bash
-# List orphaned GGUF files (not referenced by any profile)
+# List GGUF files without a configured or observed active reference
 auriga profile prune --dry-run
 
 # Delete orphaned files
 auriga profile prune
 
 # Clean up Ollama models
-auriga model prune
+auriga model prune --backend ollama
 ```
+
+GGUF pruning requires successful local process inspection. Before deleting,
+Auriga checks again for configured references and active llama-server assets.
 
 ## Updating llama-server
 
