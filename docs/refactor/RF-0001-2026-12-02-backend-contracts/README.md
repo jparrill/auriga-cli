@@ -32,6 +32,7 @@ Compatibility working assumption: retain public commands, existing flags, script
 2. [Target design and contracts](design.md) — resolved profile versus running instance, Go seams, provider responsibilities, lifecycle and presentation.
 3. [Delivery and verification plan](implementation.md) — independently reviewable slices and acceptance gates.
 4. [Storage evaluation](storage.md) — ownership of existing data, options, recommendation, and grounds to reconsider.
+5. [Implementation progress](progress.md) — tests completed, evidence, and outstanding acceptance work.
 
 Success means adding a provider changes its implementation, registration, configuration decoding where necessary, and conformance fixtures. It does not require adding provider branches or new table layouts to `ps`, `profile list`, `benchmark run`, or `show perf`. Existing providers remain fully usable during migration.
 

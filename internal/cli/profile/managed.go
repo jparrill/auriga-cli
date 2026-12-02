@@ -192,7 +192,7 @@ func (m managedEnvironment) Recovery(ctx context.Context, p instances.Instance) 
 		return nil, fmt.Errorf("profile %q is no longer configured", p.Profile)
 	}
 	old := lifecycle.DirectLaunch{
-		Profile: p.Profile, Port: p.Port, Endpoint: p.Endpoint, Timeout: directTimeout(),
+		Profile: p.Profile, Port: p.Port, Endpoint: p.Endpoint, Timeout: max(directTimeout(), 120*time.Second),
 		MatchesModel: configured.MatchesServed,
 	}
 	if p.Endpoint.Model != "" {
