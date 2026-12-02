@@ -98,6 +98,25 @@ func TestReferencedSplitModelProtectsSiblings(t *testing.T) {
 	}
 }
 
+func TestPruneRefusesUnknownActiveAssets(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	viper.Set("llama_server.gguf_dir", dir)
+	viper.Set("llama_server.mmproj_dir", dir)
+	file := filepath.Join(dir, "orphan.gguf")
+	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runProfilePrune(false); err == nil {
+		t.Fatal("prune should refuse deletion when process inspection is unavailable")
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("prune touched the file: %v", err)
+	}
+}
+
 func TestFindOrphans(t *testing.T) {
 	tests := []struct {
 		name       string

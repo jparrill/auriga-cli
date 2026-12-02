@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -16,8 +18,9 @@ import (
 )
 
 type process struct {
-	pid  int
-	args []string
+	pid       int
+	args      []string
+	exactArgs bool
 }
 
 func command(ctx context.Context, name string, args ...string) (string, error) {
@@ -32,6 +35,10 @@ func processes(ctx context.Context, name string, args ...string) []process {
 	if err != nil {
 		return nil
 	}
+	return processRows(output)
+}
+
+func processRows(output string) []process {
 	var result []process
 	for line := range strings.SplitSeq(output, "\n") {
 		fields := strings.Fields(line)
@@ -41,10 +48,12 @@ func processes(ctx context.Context, name string, args ...string) []process {
 				argv := fields[1:]
 				// Process reports flatten argument boundaries. Linux procfs preserves them,
 				// including paths with spaces and values that resemble flags.
-				if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && len(data) > 0 {
+				data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+				exact := err == nil && len(data) > 0
+				if exact {
 					argv = strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
 				}
-				result = append(result, process{pid: pid, args: argv})
+				result = append(result, process{pid: pid, args: argv, exactArgs: exact})
 			}
 		}
 	}
@@ -196,17 +205,78 @@ func observeEndpoint(ctx context.Context, p *Instance) inference.Endpoint {
 
 type llamaObserver struct{}
 
-func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
-	var result []Instance
+func llamaProcesses(ctx context.Context) ([]process, error) {
 	knownBins := llamaserver.AllBinPaths()
-	candidates := processes(ctx, "pgrep", "-a", "llama-server")
+	patterns := []string{"llama-server"}
 	// With a custom executable the process name need not contain llama-server.
 	for _, binary := range knownBins {
 		base := filepath.Base(binary)
 		if binary != "" && !strings.Contains(base, "llama-server") {
-			candidates = append(candidates, processes(ctx, "pgrep", "-a", base)...)
+			if runtime.GOOS == "linux" && len(base) > 15 {
+				base = base[:15]
+			}
+			patterns = append(patterns, regexp.QuoteMeta(base))
 		}
 	}
+	var candidates []process
+	for _, pattern := range patterns {
+		option := "-a"
+		if runtime.GOOS == "darwin" {
+			option = "-fl"
+		}
+		out, err := command(ctx, "pgrep", option, "--", pattern)
+		if err != nil {
+			exit, ok := err.(*exec.ExitError)
+			if ok && exit.ExitCode() == 1 {
+				continue
+			}
+			return nil, fmt.Errorf("cannot inspect llama-server processes: %w", err)
+		}
+		rows := processRows(out)
+		if len(rows) != len(strings.Split(out, "\n")) {
+			return nil, fmt.Errorf("cannot inspect arguments of llama-server processes")
+		}
+		candidates = append(candidates, rows...)
+	}
+	return candidates, nil
+}
+
+// ActiveGGUFs discovers live assets without relying on servers answering HTTP.
+func ActiveGGUFs(ctx context.Context) ([]string, error) {
+	candidates, err := llamaProcesses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var assets []string
+	for _, proc := range candidates {
+		if runtime.GOOS != "linux" || !proc.exactArgs {
+			return nil, fmt.Errorf("cannot inspect exact arguments of llama-server process %d", proc.pid)
+		}
+		if Flag(proc.args, "-m") == "" && Flag(proc.args, "--model") == "" {
+			return nil, fmt.Errorf("cannot determine model path of llama-server process %d", proc.pid)
+		}
+		for _, flag := range []string{"-m", "--model", "--mmproj", "-md", "--model-draft"} {
+			asset := Flag(proc.args, flag)
+			if asset == "" {
+				continue
+			}
+			if !filepath.IsAbs(asset) {
+				cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", proc.pid))
+				if err != nil {
+					return nil, fmt.Errorf("cannot resolve relative asset for process %d: %w", proc.pid, err)
+				}
+				asset = filepath.Join(cwd, asset)
+			}
+			assets = append(assets, asset)
+		}
+	}
+	return assets, nil
+}
+
+func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
+	var result []Instance
+	knownBins := llamaserver.AllBinPaths()
+	candidates, _ := llamaProcesses(ctx)
 	seen := map[int]bool{}
 	for _, proc := range candidates {
 		if seen[proc.pid] {
@@ -230,11 +300,6 @@ func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
 		p := Instance{
 			Backend: "llama-server", PID: proc.pid, Port: port, Model: filepath.Base(model), Binary: filepath.Base(bin),
 			Context: positiveInt(Flag(proc.args, "--ctx-size")), KV: Flag(proc.args, "--cache-type-k"), Vision: &vision, Spec: spec,
-		}
-		for _, flag := range []string{"-m", "--mmproj", "--model-draft"} {
-			if asset := Flag(proc.args, flag); filepath.IsAbs(asset) {
-				p.Assets = append(p.Assets, filepath.Clean(asset))
-			}
 		}
 		s.identifyDirect(ctx, &p, model)
 		result = append(result, p)

@@ -6,11 +6,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/jparrill/auriga-cli/internal/cli/profile"
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/huggingface"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/ollama"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -42,8 +42,8 @@ func runModelEnsure(backend, profileName string) error {
 			return fmt.Errorf("profile %q not found", profileName)
 		}
 		fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Ensuring profile:"))
-		result := profile.SyncProfile(profileName)
-		profile.PrintSyncSummary([]profile.SyncResult{result})
+		result := modelassets.SyncProfile(profileName)
+		modelassets.PrintSyncSummary([]modelassets.SyncResult{result})
 		if result.Status == "fail" {
 			return fmt.Errorf("profile ensure failed: %s", result.Detail)
 		}
@@ -128,8 +128,8 @@ func runModelEnsure(backend, profileName string) error {
 	if backend == "all" || backend == "llama-server" {
 		profiles := viper.GetStringMap("profiles")
 		if len(profiles) > 0 {
-			results := profile.SyncAllProfiles()
-			profile.PrintSyncSummary(results)
+			results := modelassets.SyncAllProfiles()
+			modelassets.PrintSyncSummary(results)
 			for _, result := range results {
 				if result.Status == "fail" {
 					return fmt.Errorf("profile ensure failed: %s: %s", result.Name, result.Detail)

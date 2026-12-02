@@ -1,4 +1,4 @@
-package profile
+package modelassets
 
 import (
 	"os"
@@ -8,57 +8,9 @@ import (
 	"github.com/spf13/viper"
 )
 
-func TestNewProfileSyncCmd(t *testing.T) {
-	tests := []struct {
-		name  string
-		check func(t *testing.T)
-	}{
-		{
-			name: "When building profile command, it should register the sync subcommand",
-			check: func(t *testing.T) {
-				cmd := NewProfileCmd()
-				for _, sub := range cmd.Commands() {
-					if sub.Name() == "sync" {
-						return
-					}
-				}
-				t.Error("sync subcommand not found")
-			},
-		},
-		{
-			name: "When creating sync command, it should have name flag defaulting to empty",
-			check: func(t *testing.T) {
-				cmd := newProfileSyncCmd()
-				f := cmd.Flags().Lookup("name")
-				if f == nil {
-					t.Fatal("--name flag not found")
-				}
-				if f.DefValue != "" {
-					t.Errorf("got default %q, want empty", f.DefValue)
-				}
-			},
-		},
-		{
-			name: "When creating sync command, it should accept zero arguments",
-			check: func(t *testing.T) {
-				cmd := newProfileSyncCmd()
-				if cmd.Args != nil {
-					if err := cmd.Args(cmd, []string{}); err != nil {
-						t.Errorf("expected no error with 0 args, got %v", err)
-					}
-				}
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, tt.check)
-	}
-}
-
 func TestRunProfileSync_ProfileNotFound(t *testing.T) {
 	viper.Reset()
-	err := runProfileSync("nonexistent")
+	err := Sync("nonexistent")
 	if err == nil {
 		t.Error("When syncing a nonexistent profile, it should return an error")
 	}
@@ -73,10 +25,16 @@ func TestSyncProfile_AllFilesPresent(t *testing.T) {
 
 	modelFile := "test-model-Q4_K_M.gguf"
 	mmprojFile := "test-mmproj-BF16.gguf"
-	os.WriteFile(filepath.Join(ggufDir, modelFile), []byte("model"), 0644)
+	if err := os.WriteFile(filepath.Join(ggufDir, modelFile), []byte("model"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	profileMmprojDir := filepath.Join(mmprojDir, "test-profile")
-	os.MkdirAll(profileMmprojDir, 0755)
-	os.WriteFile(filepath.Join(profileMmprojDir, mmprojFile), []byte("mmproj"), 0644)
+	if err := os.MkdirAll(profileMmprojDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileMmprojDir, mmprojFile), []byte("mmproj"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	viper.Reset()
 	viper.Set("profiles.test-profile.repo", "unsloth/test-GGUF")
@@ -99,7 +57,9 @@ func TestSyncProfile_ModelOnly_Present(t *testing.T) {
 	ggufDir := t.TempDir()
 
 	modelFile := "test-model-Q4_K_M.gguf"
-	os.WriteFile(filepath.Join(ggufDir, modelFile), []byte("model"), 0644)
+	if err := os.WriteFile(filepath.Join(ggufDir, modelFile), []byte("model"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	viper.Reset()
 	viper.Set("profiles.test-profile.repo", "unsloth/test-GGUF")
@@ -282,7 +242,7 @@ func TestRepoFilename(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := repoFilename(tt.profileName, tt.repo)
+			got := RepoFilename(tt.profileName, tt.repo)
 			if got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
@@ -311,11 +271,12 @@ func TestFileExists(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			path := tt.path
 			if tt.want {
-				f, _ := os.CreateTemp("", "test-*.gguf")
-				path = f.Name()
-				defer os.Remove(path)
+				path = filepath.Join(t.TempDir(), "test.gguf")
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			got := fileExists(path)
+			got := FileExists(path)
 			if got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
@@ -329,7 +290,9 @@ func TestSyncProfile_AllFilesWithDrafters(t *testing.T) {
 
 	os.WriteFile(filepath.Join(ggufDir, "model.gguf"), []byte("model"), 0644)
 	profileMmprojDir := filepath.Join(mmprojDir, "full")
-	os.MkdirAll(profileMmprojDir, 0755)
+	if err := os.MkdirAll(profileMmprojDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	os.WriteFile(filepath.Join(profileMmprojDir, "mmproj.gguf"), []byte("mmproj"), 0644)
 	os.WriteFile(filepath.Join(ggufDir, "drafter.gguf"), []byte("drafter"), 0644)
 
@@ -466,7 +429,9 @@ func TestSyncProfile_MmprojSubdirectory(t *testing.T) {
 
 		os.WriteFile(filepath.Join(ggufDir, "model.gguf"), []byte("model"), 0644)
 		profileDir := filepath.Join(mmprojDir, "subdir-test")
-		os.MkdirAll(profileDir, 0755)
+		if err := os.MkdirAll(profileDir, 0755); err != nil {
+			t.Fatal(err)
+		}
 		os.WriteFile(filepath.Join(profileDir, "mmproj-BF16.gguf"), []byte("mmproj"), 0644)
 
 		viper.Reset()

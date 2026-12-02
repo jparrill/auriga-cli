@@ -1,4 +1,4 @@
-package profile
+package modelassets
 
 import (
 	"crypto/sha256"
@@ -198,7 +198,7 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 				saved, err := filepath.Glob(path + ".invalid-*")
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(saved).To(HaveLen(1), "invalid bytes should be preserved for inspection")
-				g.Expect(runProfileSync("repair")).To(Succeed(), "retrying should download a clean revision")
+				g.Expect(Sync("repair")).To(Succeed(), "retrying should download a clean revision")
 				data, err := os.ReadFile(path)
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(string(data)).To(Equal(complete))
@@ -210,7 +210,7 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 			data, err := os.ReadFile(path)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(data)).To(Equal(complete))
-			g.Expect(verifyFile("repair", tt.file, path, "test/model", tt.file)).To(BeTrue())
+			g.Expect(VerifyFile("repair", tt.file, path, "test/model", tt.file)).To(BeTrue())
 			g.Expect(SyncProfile("repair").Status).To(Equal("skip"))
 			g.Expect(ranges).To(HaveLen(1), "verified files should not be downloaded again")
 		})

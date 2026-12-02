@@ -18,6 +18,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/lifecycle"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/profilecatalog"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/systemd"
@@ -66,7 +67,7 @@ func (llamaLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
 					source = other
 				}
 			}
-			parts := SplitFiles(file)
+			parts := modelassets.SplitFiles(file)
 			if len(parts) == 0 {
 				parts = []string{file}
 			}
@@ -75,10 +76,10 @@ func (llamaLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
 			}
 		}
 		if p.MMProjFile != "" {
-			files = append(files, struct{ file, path, source, upstream string }{p.MMProjFile, p.MMProjPath, repo, repoFilename(p.MMProjFile, repo)})
+			files = append(files, struct{ file, path, source, upstream string }{p.MMProjFile, p.MMProjPath, repo, modelassets.RepoFilename(p.MMProjFile, repo)})
 		}
 		for _, file := range files {
-			if !fileExists(file.path) || (file.source != "" && !verifyFile(p.Name, file.file, file.path, file.source, file.upstream)) {
+			if !modelassets.FileExists(file.path) || (file.source != "" && !modelassets.VerifyFile(p.Name, file.file, file.path, file.source, file.upstream)) {
 				return nil, fmt.Errorf("asset verification failed for %s — run: auriga profile sync --name %s", file.file, p.Name)
 			}
 		}

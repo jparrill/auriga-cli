@@ -7,6 +7,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/vllm"
 	"github.com/spf13/viper"
 )
@@ -46,7 +47,7 @@ func resolveProfilePreflight(name string, ctxSize, slot int, missingCommand stri
 	ggufDir := config.ExpandHome(viper.GetString("llama_server.gguf_dir"))
 	mmprojDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))
 	mmprojFile := viper.GetString(profileKey + ".mmproj")
-	mmprojPath := existingProjector(mmprojDir, name, mmprojFile)
+	mmprojPath := modelassets.ExistingProjector(mmprojDir, name, mmprojFile)
 
 	preflight := profilePreflight{
 		Name:           name,

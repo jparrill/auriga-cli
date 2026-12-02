@@ -16,6 +16,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/cli/profile"
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/instances"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/perf"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -85,7 +86,7 @@ func runSweep(configPath, format string) error {
 	}
 	model := viper.GetString(profileKey + ".model")
 	modelDisplay := filepath.Base(model)
-	if parts := profile.SplitFiles(filepath.Base(model)); parts != nil {
+	if parts := modelassets.SplitFiles(filepath.Base(model)); parts != nil {
 		modelDisplay = fmt.Sprintf("%s (%d parts)", modelDisplay, len(parts))
 	}
 	profileType := viper.GetString(profileKey + ".type")

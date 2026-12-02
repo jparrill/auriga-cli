@@ -12,11 +12,18 @@ import (
 func TestProtectedGGUFs(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
-	t.Setenv("PATH", t.TempDir())
+	binDir := t.TempDir()
+	t.Setenv("PATH", binDir)
+	if err := os.WriteFile(filepath.Join(binDir, "pgrep"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	viper.Set("profiles.main.model", "nested/model-00001-of-00002.gguf")
 	viper.Set("profiles.main.mmproj", "vision.gguf")
 	viper.Set("profiles.main.dflash", "draft.gguf")
-	protected := protectedGGUFs()
+	protected, err := protectedGGUFs()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, file := range []string{"model-00001-of-00002.gguf", "model-00002-of-00002.gguf", "vision.gguf", "draft.gguf"} {
 		if !protected[file] {
 			t.Errorf("configured asset %q was not protected", file)

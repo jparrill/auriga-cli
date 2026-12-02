@@ -10,6 +10,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/huggingface"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -175,7 +176,7 @@ skipModelDownload:
 		if _, err := os.Stat(mmprojDest); err == nil {
 			ui.Ok(fmt.Sprintf("Already downloaded: %s", mmprojFile))
 		} else {
-			originalMmproj := repoFilename(mmprojFile, opts.Repo)
+			originalMmproj := modelassets.RepoFilename(mmprojFile, opts.Repo)
 
 			url := huggingface.DownloadURL(opts.Repo, originalMmproj)
 			err = exec.DownloadFile(ctx, url, mmprojDest, mmprojFile, exec.DownloadOpts{Resume: true})

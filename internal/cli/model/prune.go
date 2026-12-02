@@ -10,15 +10,13 @@ import (
 	"time"
 
 	"github.com/charmbracelet/huh"
-	"github.com/jparrill/auriga-cli/internal/cli/profile"
 	"github.com/jparrill/auriga-cli/internal/config"
-	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/ollama"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 type pruneCandidate struct {
@@ -76,10 +74,15 @@ func runModelPrune(backend string) error {
 		candidates = append(candidates, mmprojCandidates...)
 	}
 
-	protected := protectedGGUFs()
-	candidates = slices.DeleteFunc(candidates, func(candidate pruneCandidate) bool {
-		return candidate.Backend != "ollama" && protected[filepath.Base(candidate.Path)]
-	})
+	if backend == "all" || backend == "llama-server" {
+		protected, err := protectedGGUFs()
+		if err != nil {
+			return err
+		}
+		candidates = slices.DeleteFunc(candidates, func(candidate pruneCandidate) bool {
+			return candidate.Backend != "ollama" && protected[filepath.Base(candidate.Path)]
+		})
+	}
 
 	if len(candidates) == 0 {
 		ui.Info("No models found to prune")
@@ -125,6 +128,13 @@ func runModelPrune(backend string) error {
 		return nil
 	}
 
+	var protected map[string]bool
+	if !config.DryRun && slices.ContainsFunc(selected, func(c pruneCandidate) bool { return c.Backend != "ollama" }) {
+		protected, err = protectedGGUFs()
+		if err != nil {
+			return err
+		}
+	}
 	for _, c := range selected {
 		if config.DryRun {
 			ui.Info(fmt.Sprintf("[dry-run] Would delete: %s (%s)", c.Name, c.Backend))
@@ -139,6 +149,10 @@ func runModelPrune(backend string) error {
 				ui.Ok(fmt.Sprintf("Deleted Ollama model: %s (%s)", c.Name, formatSize(c.Size)))
 			}
 		case "gguf", "mmproj":
+			if protected[filepath.Base(c.Path)] || strata.ContainsFile(c.Path) {
+				ui.Warn(fmt.Sprintf("Skipping protected file: %s", c.Name))
+				continue
+			}
 			if err := os.Remove(c.Path); err != nil {
 				ui.Fail(fmt.Sprintf("Failed to delete %s: %v", c.Path, err))
 			} else {
@@ -151,29 +165,16 @@ func runModelPrune(backend string) error {
 }
 
 // Never offer configured or observed files as explicit deletion candidates.
-func protectedGGUFs() map[string]bool {
+func protectedGGUFs() (map[string]bool, error) {
+	references, err := modelassets.ProtectedReferences(context.Background())
+	if err != nil {
+		return nil, err
+	}
 	protected := make(map[string]bool)
-	add := func(file string) {
-		if file == "" {
-			return
-		}
+	for file := range references {
 		protected[filepath.Base(file)] = true
-		for _, part := range profile.SplitFiles(file) {
-			protected[filepath.Base(part)] = true
-		}
 	}
-	for name := range viper.GetStringMap("profiles") {
-		key := "profiles." + name + "."
-		for _, field := range []string{"model", "mmproj", "dflash", "mtp_drafter"} {
-			add(viper.GetString(key + field))
-		}
-	}
-	for _, instance := range instances.Observe(context.Background()).Instances {
-		for _, file := range instance.Assets {
-			add(file)
-		}
-	}
-	return protected
+	return protected, nil
 }
 
 func collectOllamaCandidates() ([]pruneCandidate, error) {

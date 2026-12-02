@@ -96,8 +96,8 @@ func TestValidateSweepConfig_BinaryPaths(t *testing.T) {
 
 	t.Run("binary not found", func(t *testing.T) {
 		cfg := SweepConfig{
-			Profile:       "test",
-			Iterations:    5,
+			Profile:    "test",
+			Iterations: 5,
 			ProfileFields: map[string][]string{"bin": {"/nonexistent/path/llama-server"}},
 		}
 		issues := validateSweepConfig(cfg)
@@ -601,8 +601,8 @@ func TestFindDuplicates(t *testing.T) {
 func TestGetPassedChecks(t *testing.T) {
 	t.Run("all pass when no issues", func(t *testing.T) {
 		cfg := SweepConfig{
-			Profile:    "test",
-			Iterations: 5,
+			Profile:       "test",
+			Iterations:    5,
 			ProfileFields: map[string][]string{"bin": {"/usr/bin/test"}},
 		}
 		var issues []ValidationIssue

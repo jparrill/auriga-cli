@@ -10,7 +10,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
-	"github.com/jparrill/auriga-cli/internal/instances"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -49,14 +49,9 @@ func runProfilePrune(dryRun bool) error {
 	ggufDir := config.ExpandHome(viper.GetString("llama_server.gguf_dir"))
 	mmprojDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))
 
-	referenced := referencedFiles()
-	for _, instance := range instances.Observe(context.Background()).Instances {
-		for _, asset := range instance.Assets {
-			referenced[asset] = true
-			for _, part := range SplitFiles(asset) {
-				referenced[part] = true
-			}
-		}
+	referenced, err := modelassets.ProtectedReferences(context.Background())
+	if err != nil {
+		return err
 	}
 
 	var orphans []orphanedFile
@@ -93,7 +88,7 @@ func runProfilePrune(dryRun bool) error {
 	tbl.Print()
 	ui.Info(fmt.Sprintf("Total: %s across %d files", exec.FormatSize(totalSize), len(orphans)))
 
-	if dryRun {
+	if dryRun || config.DryRun {
 		ui.Info("Dry run — no files deleted")
 		return nil
 	}
@@ -106,9 +101,17 @@ func runProfilePrune(dryRun bool) error {
 		return err
 	}
 
+	referenced, err = modelassets.ProtectedReferences(context.Background())
+	if err != nil {
+		return err
+	}
 	var deleted int
 	var freedBytes int64
 	for _, o := range orphans {
+		if protectedFile(o.Path, referenced) {
+			ui.Warn(fmt.Sprintf("Skipping protected file: %s", filepath.Base(o.Path)))
+			continue
+		}
 		if err := os.Remove(o.Path); err != nil {
 			ui.Fail(fmt.Sprintf("Cannot delete %s: %v", filepath.Base(o.Path), err))
 		} else {
@@ -125,20 +128,7 @@ func runProfilePrune(dryRun bool) error {
 }
 
 func referencedFiles() map[string]bool {
-	refs := make(map[string]bool)
-	profiles := viper.GetStringMap("profiles")
-	for name := range profiles {
-		key := fmt.Sprintf("profiles.%s", name)
-		for _, field := range []string{".model", ".mmproj", ".mtp_drafter", ".dflash"} {
-			if v := viper.GetString(key + field); v != "" {
-				refs[v] = true
-				for _, part := range SplitFiles(v) {
-					refs[part] = true
-				}
-			}
-		}
-	}
-	return refs
+	return modelassets.ConfiguredReferences()
 }
 
 func findOrphans(dir, label string, referenced map[string]bool) ([]orphanedFile, error) {
@@ -150,8 +140,7 @@ func findOrphans(dir, label string, referenced map[string]bool) ([]orphanedFile,
 	var orphans []orphanedFile
 	for _, entry := range entries {
 		path := filepath.Join(dir, entry.Name())
-		if strata.ContainsFile(path) || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".gguf") ||
-			referenced[entry.Name()] || referenced[path] {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".gguf") || protectedFile(path, referenced) {
 			continue
 		}
 		info, err := entry.Info()
@@ -161,4 +150,12 @@ func findOrphans(dir, label string, referenced map[string]bool) ([]orphanedFile,
 		orphans = append(orphans, orphanedFile{Path: path, Dir: label, Size: info.Size()})
 	}
 	return orphans, nil
+}
+
+func protectedFile(path string, referenced map[string]bool) bool {
+	if referenced[path] || referenced[filepath.Base(path)] || strata.ContainsFile(path) {
+		return true
+	}
+	real, err := filepath.EvalSymlinks(path)
+	return err == nil && referenced[real]
 }
