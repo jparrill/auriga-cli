@@ -90,24 +90,18 @@ auriga profile stop edge0-145b-strata
 ```
 
 Strata uses the same required `--slot 1|2` as llama-server and vLLM.
-The selected slot supplies its configured port (8090/8091 by default), overriding
-the qualified JSON's port without modifying that file. Without a launch slot,
-profile inspection uses an optional profile port or the type-derived slot
-(MoE uses slot 2). No separate Strata production port is needed. Do not run
-memory-heavy backends together unless their combined memory has been
-qualified. Stop the competing backend explicitly first, or replace it with
-`auriga profile switch <profile> --slot <1|2> --force`.
+The selected slot supplies its configured port (8090/8091 by default), without
+editing the qualified JSON. An explicit profile port must match the selected
+slot; otherwise `serve` and `switch` refuse the request before changing a service.
+Without an explicit port, a MoE profile defaults to slot 2 for display and can
+still be launched in either slot. Legacy non-slot ports are read-only targets.
 
-Select a free slot: if Gemma already occupies slot 2, start Strata with
-`--slot 1` instead. The MoE default does not reserve slot 2.
-
-`switch --force` stops only Auriga's service, recorded daemon, or named vLLM
-container on the selected slot, including when changing backends. It verifies
-the replacement files first and aborts if stopping fails or the port remains
-occupied. It does not kill unrelated listeners or touch the other slot.
-Confirmation is still required unless `--yes` is supplied. Cross-backend
-switches do not automatically restore the previous backend if startup fails.
-Existing boot enablement is not changed for stopped competing services.
+Use `profile serve` for an empty slot and `profile switch` to replace a verified
+Auriga-managed instance, including across providers. `--force` remains accepted
+for compatibility. Switch prepares the replacement and recovery before stopping
+the occupant, and reports the rollback outcome if the replacement fails. An
+unmanaged listener or failed stop prevents replacement. The other slot is left
+alone. Confirm capacity before running two memory-heavy backends together.
 
 Every launch uses `auriga-strata-<port>.service` in a dedicated systemd user
 cgroup, with `MemoryMax=70G`, no swap, and all engine/vision children stopped

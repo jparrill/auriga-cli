@@ -40,14 +40,14 @@ auriga model list [--backend ollama|llama-server]  # List installed models + GGU
 auriga model ensure [--backend ...]               # Download missing models
 auriga model create --name X [--gguf|--modelfile]  # Create Ollama model from GGUF/Modelfile
 auriga model prune                                # Interactive model cleanup (all backends)
-auriga profile list                               # List configured profiles with type/port/spec
+auriga profile list                               # List configured profiles with port, spec, and executable
 auriga profile create <name> --repo X [--dflash]  # Create profile from HuggingFace repo
 auriga profile setup <name> --repo X [--dflash]   # Resolve + download + create profile
 auriga profile sync [--name X]                    # Download missing GGUF/mmproj/drafters
 auriga profile prune [--dry-run]                  # Delete orphaned model files
-auriga profile serve <name> --slot N [--daemon]   # Start llama-server with a profile
+auriga profile serve <name> --slot N [--daemon]   # Start a profile in an empty slot
 auriga profile switch <name> --slot N [--persistent] # Switch to a different profile
-auriga profile stop [name]                        # Stop running llama-server instance(s)
+auriga profile stop [name]                        # Stop verified Auriga-managed instances
 auriga profile validate                           # Validate configs vs model caps + GTT memory
 auriga benchmark list [--failed]                  # List meta-benchmark results
 auriga benchmark compare <run-A> <run-B>          # Compare benchmark runs
@@ -169,10 +169,10 @@ Auriga supports running a dense and MoE model simultaneously on separate ports. 
 
 ```bash
 # Start dense model on port 8090
-auriga profile serve qwen3.6-27b --daemon
+auriga profile serve qwen3.6-27b --slot 1 --daemon
 
 # Start MoE model on port 8091
-auriga profile serve qwen3.6-vision --daemon
+auriga profile serve qwen3.6-vision --slot 1 --daemon
 
 # Check both instances
 auriga ps
@@ -194,7 +194,7 @@ Auriga supports multimodal inference via llama-server with `--mmproj` projectors
 
 ```bash
 # Start with vision profile
-auriga profile serve qwen3.6-vision
+auriga profile serve qwen3.6-vision --slot 1
 
 # Use with OpenCode or other clients
 LLAMA_SERVER_HOST=http://localhost:8090 opencode
@@ -247,6 +247,20 @@ Unavailable values appear as `-`; the draft filename identifies the running
 external adapter, including external MTP drafters.
 
 MTP + vision (mmproj) works on llama-server b9601+: text turns get MTP acceleration, vision turns auto-fallback.
+
+## Inference slots
+
+`profile list` shows the configured port and effective launcher. If no port is
+configured, dense profiles prefer auriga-prime (slot 1) and MoE profiles prefer
+auriga-lite (slot 2). The explicit `--slot` selects where to launch; an explicit
+profile port must match. A legacy port outside both slots remains visible for
+inspection. `ps` shows the actual port and observed context, KV cache, vision,
+and speculative decoding.
+
+`profile switch` can replace an Auriga-managed instance regardless of provider.
+It validates the replacement and prepares recovery before stopping the
+occupant. `--force` is accepted for compatibility and does not permit stopping
+an external instance. `profile stop <name>` targets the verified running profile.
 
 ## Profile Sync Verification
 

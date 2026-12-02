@@ -98,11 +98,9 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 	default:
 		return fmt.Errorf("ambiguous occupants on port %d", port)
 	}
-	if !opts.Quiet {
-		confirmed, err := ui.ConfirmOperationOrdered(title, params, "", opts.AutoConfirm)
-		if err != nil || !confirmed {
-			return err
-		}
+	confirmed, err := ui.ConfirmOperationOrdered(title, params, "", opts.AutoConfirm)
+	if err != nil || !confirmed {
+		return err
 	}
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -110,9 +108,7 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 	if err := slot.Apply(ctx, approved, launch); err != nil {
 		return err
 	}
-	if !opts.Quiet {
-		ui.Ok(fmt.Sprintf("%s (%s) ready on port %d", name, selected.Backend, port))
-	}
+	ui.Ok(fmt.Sprintf("%s (%s) ready on port %d", name, selected.Backend, port))
 	if foreground {
 		owner, err := instances.Observe(context.WithoutCancel(ctx)).ForPort(port)
 		if err != nil {

@@ -24,7 +24,7 @@ func TestRootCmd_Help(t *testing.T) {
 	output := buf.String()
 	for _, want := range []string{
 		"auriga profile serve qwen3.6-vision --slot 1",
-		"auriga profile stop                           # Stop llama-server instances",
+		"# Stop managed inference instances",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("When root help is shown, it should contain %q", want)
