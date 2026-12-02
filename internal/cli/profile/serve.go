@@ -129,7 +129,7 @@ Examples:
 
 func runProfileServe(name string, daemon bool, ctxSize int, slot int) error {
 	if strata.IsProfile(name) {
-		return runStrata(name, ctxSize, slot, false, false, !daemon, config.Yes)
+		return runStrata(name, ctxSize, slot, false, false, !daemon, config.Yes, false)
 	}
 	backend := profileBackend(name)
 	profileKey := fmt.Sprintf("profiles.%s", name)

@@ -14,7 +14,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/ui"
 )
 
-func runStrata(name string, ctxSize, slot int, switchProfile, persistent, foreground, autoConfirm bool) error {
+func runStrata(name string, ctxSize, slot int, switchProfile, persistent, foreground, autoConfirm, force bool) error {
 	if err := validateSlot(slot); err != nil {
 		return err
 	}
@@ -33,27 +33,38 @@ func runStrata(name string, ctxSize, slot int, switchProfile, persistent, foregr
 	defer cancel()
 	oldName := strata.ActiveProfile(r.Port)
 	var old strata.Runtime
+	canRestore := false
 	active := strata.Active(r.Port)
 	oldPersistent := strata.Persistent(r.Port)
 	if active {
 		if !switchProfile {
 			return fmt.Errorf("strata already running on port %d; use profile switch", r.Port)
 		}
-		if oldName == "" {
+		if oldName == "" && !force {
 			return fmt.Errorf("cannot switch Strata without a recorded rollback profile")
 		}
-		old, err = strata.Previous(oldName, r.Port)
-		if err != nil {
-			return fmt.Errorf("rollback preflight: %w", err)
+		if oldName != "" {
+			old, err = strata.Previous(oldName, r.Port)
+			if err != nil && !force {
+				return fmt.Errorf("rollback preflight: %w", err)
+			}
+			canRestore = err == nil
 		}
-		if err := strata.Stop(r.Port); err != nil {
+		if !force {
+			if err := strata.Stop(r.Port); err != nil {
+				return err
+			}
+		}
+	}
+	if force {
+		if err := stopForcedSlot(r.Port, r.Host); err != nil {
 			return err
 		}
-	} else if strataPortInUse(r.Host, r.Port) {
-		return fmt.Errorf("port %d is occupied by an unmanaged server; stop it explicitly before adopting it", r.Port)
+	} else if !active && strataPortInUse(r.Host, r.Port) {
+		return fmt.Errorf("port %d is occupied by another server; use profile switch --force for an Auriga-managed service, or stop it explicitly", r.Port)
 	}
 	if err := strata.Start(ctx, r, persistent, e.Wait); err != nil {
-		if active {
+		if canRestore {
 			previous := inference.ForRuntime(old)
 			restoreErr := strata.Start(context.Background(), old, oldPersistent, previous.Wait)
 			return fmt.Errorf("start failed: %w; rollback to %s: %v", err, oldName, restoreErr)

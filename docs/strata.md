@@ -95,10 +95,19 @@ the qualified JSON's port without modifying that file. Without a launch slot,
 profile inspection uses an optional profile port or the type-derived slot
 (MoE uses slot 2). No separate Strata production port is needed. Do not run
 memory-heavy backends together unless their combined memory has been
-qualified. Stop the competing backend explicitly first.
+qualified. Stop the competing backend explicitly first, or replace it with
+`auriga profile switch <profile> --slot <1|2> --force`.
 
 Select a free slot: if Gemma already occupies slot 2, start Strata with
 `--slot 1` instead. The MoE default does not reserve slot 2.
+
+`switch --force` stops only Auriga's service, recorded daemon, or named vLLM
+container on the selected slot, including when changing backends. It verifies
+the replacement files first and aborts if stopping fails or the port remains
+occupied. It does not kill unrelated listeners or touch the other slot.
+Confirmation is still required unless `--yes` is supplied. Cross-backend
+switches do not automatically restore the previous backend if startup fails.
+Existing boot enablement is not changed for stopped competing services.
 
 Every launch uses `auriga-strata-<port>.service` in a dedicated systemd user
 cgroup, with `MemoryMax=70G`, no swap, and all engine/vision children stopped
@@ -110,9 +119,11 @@ Runtime JSON and rollback snapshots are private files under
 `~/.local/state/auriga/strata/`; the systemd unit contains paths, never the API
 key. Readiness requires a loaded `/health` and authenticated `/v1/models`
 with matching model identity. Startup has a five-minute deadline. A failed
-switch attempts to restore the previous effective launch and persistence
+Strata-to-Strata switch attempts to restore the previous saved launch and persistence
 mode, independent of edited profile defaults; failures are reported rather
 than silently hidden. An occupied unmanaged port is never adopted or killed.
+With `--force`, a managed Strata service without usable rollback state can
+still be replaced, but cannot be restored automatically.
 
 ```bash
 journalctl --user -u auriga-strata-8091.service

@@ -112,7 +112,7 @@ fi
 			"runtime_config": filepath.Join(home, "runtime.json"), "api_key_file": filepath.Join(home, "key"),
 			"inventory_file": filepath.Join(home, "inventory.json")})
 		g.Expect(os.WriteFile(os.Getenv("FAIL_ONCE"), nil, 0600)).To(Succeed())
-		g.Expect(runStrata("replacement", 0, 2, true, false, false, true)).To(MatchError(ContainSubstring("rollback to original: <nil>")))
+		g.Expect(runStrata("replacement", 0, 2, true, false, false, true, false)).To(MatchError(ContainSubstring("rollback to original: <nil>")))
 		g.Expect(strata.ActiveProfile(port)).To(Equal("original"))
 		restored, err := strata.Previous("original", port)
 		g.Expect(err).NotTo(HaveOccurred())

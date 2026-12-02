@@ -30,6 +30,7 @@ func TestNewProfileSwitchCmd_Flags(t *testing.T) {
 		{"When checking switch flags, it should have persistent flag", "persistent"},
 		{"When checking switch flags, it should have ctx-size flag", "ctx-size"},
 		{"When checking switch flags, it should have slot flag", "slot"},
+		{"When checking switch flags, it should have force flag", "force"},
 	}
 
 	for _, tt := range tests {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -25,6 +26,7 @@ type SwitchOpts struct {
 	Slot        int
 	AutoConfirm bool
 	Quiet       bool
+	Force       bool
 }
 
 func newProfileSwitchCmd() *cobra.Command {
@@ -32,20 +34,24 @@ func newProfileSwitchCmd() *cobra.Command {
 		persistent bool
 		ctxSize    int
 		slot       int
+		force      bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "switch <profile-name>",
-		Short: "Switch to a different llama-server profile",
-		Long: `Stop the running llama-server and start it with a new profile.
+		Short: "Switch to a different inference profile",
+		Long: `Stop the running server and start it with a new profile.
 Files are verified before switching. Use --persistent to create a systemd
 user service that survives reboots.
+Use --force to replace an Auriga-managed backend occupying the selected slot,
+including when switching between Strata, llama-server, and vLLM.
+Unmanaged listeners are never killed by --force.
 
 Context size resolves: --ctx-size flag > profile ctx_size > llama_server.ctx_size > 131072.
 
 Examples:
   auriga profile switch qwen3.6-vision --slot 1
-  auriga profile switch gemma4-26b --slot 2 --persistent
+  auriga profile switch gemma4-26b --slot 2 --persistent --force
   auriga profile switch qwen3-coder --slot 1 --ctx-size 65536 --persistent`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -60,6 +66,7 @@ Examples:
 				CtxSize:     ctxSize,
 				Slot:        slot,
 				AutoConfirm: config.Yes,
+				Force:       force,
 			})
 		},
 	}
@@ -67,16 +74,20 @@ Examples:
 	cmd.Flags().BoolVar(&persistent, "persistent", false, "Create systemd user service for reboot persistence")
 	cmd.Flags().IntVar(&ctxSize, "ctx-size", 0, "Context window size (default from config)")
 	cmd.Flags().IntVar(&slot, "slot", 0, "Slot to run on (1 or 2, required)")
+	cmd.Flags().BoolVar(&force, "force", false, "Stop the Auriga-managed backend occupying the selected slot")
 
 	return cmd
 }
 
 func RunProfileSwitch(name string, opts SwitchOpts) error {
-	if strata.IsProfile(name) {
-		return runStrata(name, opts.CtxSize, opts.Slot, true, opts.Persistent, false, opts.AutoConfirm)
+	if err := validateSlot(opts.Slot); err != nil {
+		return err
 	}
-	if port := llamaserver.SlotPort(opts.Slot); strata.Active(port) {
-		return fmt.Errorf("slot %d is occupied by Strata; stop it explicitly with auriga profile stop %s before changing backends", opts.Slot, strata.ActiveProfile(port))
+	if strata.IsProfile(name) {
+		return runStrata(name, opts.CtxSize, opts.Slot, true, opts.Persistent, false, opts.AutoConfirm, opts.Force)
+	}
+	if port := llamaserver.SlotPort(opts.Slot); !opts.Force && strata.Active(port) {
+		return fmt.Errorf("slot %d is occupied by Strata; use --force or stop it explicitly with auriga profile stop %s before changing backends", opts.Slot, strata.ActiveProfile(port))
 	}
 	profileKey := fmt.Sprintf("profiles.%s", name)
 
@@ -178,7 +189,13 @@ func RunProfileSwitch(name string, opts SwitchOpts) error {
 		}
 	}
 
-	stopRunningServer(port, opts.Quiet)
+	if opts.Force {
+		if err := stopForcedSlot(port, ""); err != nil {
+			return err
+		}
+	} else {
+		stopRunningServer(port, opts.Quiet)
+	}
 
 	extraFlags := profileFlagsWithVision(preflight.Flags, mmprojFile)
 	extraFlags = injectDrafterFlags(name, ggufDir, extraFlags)
@@ -314,6 +331,13 @@ func runVLLMSwitch(name, profileKey string, opts SwitchOpts) error {
 	if err != nil {
 		return err
 	}
+	if opts.Force {
+		binary, err := osexec.LookPath(vp.Binary)
+		if err != nil {
+			return fmt.Errorf("vLLM binary not found or not executable: %s: %w", vp.Binary, err)
+		}
+		vp.Binary = binary
+	}
 
 	mode := "daemon"
 	if opts.Persistent {
@@ -339,7 +363,13 @@ func runVLLMSwitch(name, profileKey string, opts SwitchOpts) error {
 		}
 	}
 
-	stopRunningServer(vp.Port, opts.Quiet)
+	if opts.Force {
+		if err := stopForcedSlot(vp.Port, ""); err != nil {
+			return err
+		}
+	} else {
+		stopRunningServer(vp.Port, opts.Quiet)
+	}
 
 	if opts.Persistent {
 		return switchVLLMPersistent(name, vp, opts)
