@@ -1,15 +1,17 @@
 package show
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 
+	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
-	"github.com/jparrill/auriga-cli/internal/inference"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
-	"github.com/jparrill/auriga-cli/internal/strata"
+	"github.com/jparrill/auriga-cli/internal/profilecatalog"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -26,7 +28,7 @@ OpenCode or other clients.
 Examples:
   auriga show config`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runShowConfig()
+			return runShowConfig(cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 }
@@ -40,7 +42,7 @@ type endpoint struct {
 	TS      string
 }
 
-func runShowConfig() error {
+func runShowConfig(out, warnings io.Writer) error {
 	lanIP := detectLANIP()
 	tsIP := detectTailscaleIP()
 
@@ -56,13 +58,13 @@ func runShowConfig() error {
 		TS:      formatURL(tsIP, ollamaPort),
 	})
 
-	slotPorts := llamaserver.AllSlotPorts()
-	customPorts := map[string]bool{}
+	slotPorts := []int{config.SlotPort(1), config.SlotPort(2)}
+	seenPorts := map[int]bool{}
 	for i, sp := range slotPorts {
 		ps := fmt.Sprintf("%d", sp)
-		customPorts[ps] = true
+		seenPorts[sp] = true
 		endpoints = append(endpoints, endpoint{
-			Service: "llama-server",
+			Service: "inference",
 			Type:    fmt.Sprintf("slot-%d", i+1),
 			Port:    ps,
 			Local:   fmt.Sprintf("http://localhost:%s", ps),
@@ -74,93 +76,67 @@ func runShowConfig() error {
 	slot1Port := fmt.Sprintf("%d", slotPorts[0])
 	slot2Port := fmt.Sprintf("%d", slotPorts[1])
 
-	profiles := viper.GetStringMap("profiles")
-	for name := range profiles {
-		p := viper.GetInt(fmt.Sprintf("profiles.%s.port", name))
-		if p > 0 {
-			ps := fmt.Sprintf("%d", p)
-			if strata.IsProfile(name) {
-				if !customPorts[ps] {
-					customPorts[ps] = true
-					e, err := inference.ForProfile(name, p)
-					if err != nil {
-						return err
-					}
-					endpoints = append(endpoints, endpoint{Service: "strata (authenticated)", Type: "custom", Port: ps, Local: "-", LAN: "-", TS: e.URL + "/v1"})
-				}
-				continue
-			}
-			if !customPorts[ps] {
-				customPorts[ps] = true
-				endpoints = append(endpoints, endpoint{
-					Service: fmt.Sprintf("llama-server (%s)", name),
-					Type:    "custom",
-					Port:    ps,
-					Local:   fmt.Sprintf("http://localhost:%s", ps),
-					LAN:     formatURL(lanIP, ps),
-					TS:      formatURL(tsIP, ps),
-				})
+	profiles := profilecatalog.List(viper.GetViper())
+	for _, profile := range profiles {
+		for _, diagnostic := range profile.Diagnostics {
+			_, _ = fmt.Fprintf(warnings, "  %s %v\n", ui.WarningStyle.Render("⚠"), diagnostic)
+		}
+		if profile.Port <= 0 || seenPorts[profile.Port] {
+			continue
+		}
+		seenPorts[profile.Port] = true
+		port := ui.FormatPort(profile.Port)
+		row := endpoint{Service: fmt.Sprintf("%s (%s)", profile.Backend, profile.Name), Type: "custom", Port: port,
+			Local: "http://localhost:" + port, LAN: formatURL(lanIP, port), TS: formatURL(tsIP, port)}
+		if profile.RequiresAuth {
+			row.Service += " (authenticated)"
+			row.Local, row.LAN, row.TS = "-", "-", "-"
+			if profile.BindHost != "" {
+				row.TS = "http://" + net.JoinHostPort(profile.BindHost, port) + "/v1"
 			}
 		}
+		endpoints = append(endpoints, row)
 	}
 
 	tbl := ui.NewTable("Connection URLs", "SERVICE", "TYPE", "PORT", "LOCALHOST", "LAN", "TAILSCALE")
 	for _, e := range endpoints {
 		tbl.AddRow(e.Service, e.Type, e.Port, e.Local, e.LAN, e.TS)
 	}
-	tbl.Print()
-
-	fmt.Println()
-	printProfileDetails()
-	fmt.Println()
-	printAPIEndpoints(slot1Port, slot2Port, lanIP, tsIP)
-	fmt.Println()
-	printClientExamples(slot1Port, slot2Port, lanIP, tsIP)
-
-	return nil
+	var output bytes.Buffer
+	_ = tbl.PrintTo(&output)
+	output.WriteByte('\n')
+	printProfileDetails(&output, profiles)
+	output.WriteByte('\n')
+	printAPIEndpoints(&output, slot1Port, slot2Port, lanIP, tsIP)
+	output.WriteByte('\n')
+	printClientExamples(&output, slot1Port, slot2Port, lanIP, tsIP)
+	_, err := output.WriteTo(out)
+	return err
 }
 
-func printProfileDetails() {
-	profiles := viper.GetStringMap("profiles")
+func printProfileDetails(out *bytes.Buffer, profiles []profilecatalog.Profile) {
 	if len(profiles) == 0 {
 		return
 	}
 
-	tbl := ui.NewTable("Profile Configuration", "PROFILE", "TYPE", "PORT", "MODEL", "VISION", "FLAGS")
-	for name := range profiles {
-		key := fmt.Sprintf("profiles.%s", name)
-		model := viper.GetString(key + ".model")
-		mmproj := viper.GetString(key + ".mmproj")
-		pType := viper.GetString(key + ".type")
-		if pType == "" {
-			pType = detectModelTypeShow(model)
-		}
-
-		port := viper.GetInt(key + ".port")
-		if port == 0 {
-			port = llamaserver.ProfilePort(name)
-		}
-
-		vision := "no"
-		if mmproj != "" {
-			vision = "yes"
-		}
-
-		flags := viper.GetStringSlice(key + ".flags")
-		flagSummary := "-"
-		if len(flags) > 0 {
-			flagSummary = summarizeFlags(flags)
-		}
-
-		tbl.AddRow(name, pType, fmt.Sprintf("%d", port), model, vision, flagSummary)
+	tbl := ui.NewTable("Profile Configuration", "PROFILE", "TYPE", "PORT", "MODEL", "VISION", "FLAGS", "BIN")
+	for _, profile := range profiles {
+		tbl.AddRow(profile.Name, ui.ValueOrDash(profile.Type), ui.FormatPort(profile.Port),
+			ui.ValueOrDash(profile.Model), ui.FormatVision(profile.Vision), summarizeFlags(profile.Flags),
+			ui.ValueOrDash(profile.Binary))
 	}
-	tbl.Print()
+	_ = tbl.PrintTo(out)
 }
 
 func summarizeFlags(flags []string) string {
 	var parts []string
 	for i := 0; i < len(flags); i++ {
 		switch flags[i] {
+		case "--api-key", "--hf-token":
+			parts = append(parts, flags[i], "[redacted]")
+			if i+1 < len(flags) && !strings.HasPrefix(flags[i+1], "--") {
+				i++
+			}
 		case "--cache-type-k":
 			if i+1 < len(flags) {
 				parts = append(parts, "kv:"+flags[i+1])
@@ -188,7 +164,11 @@ func summarizeFlags(flags []string) string {
 				i++
 			}
 		default:
-			parts = append(parts, flags[i])
+			if key, _, hasValue := strings.Cut(flags[i], "="); hasValue && (key == "--api-key" || key == "--hf-token") {
+				parts = append(parts, key+"=[redacted]")
+			} else {
+				parts = append(parts, flags[i])
+			}
 		}
 	}
 	if len(parts) == 0 {
@@ -201,29 +181,29 @@ func detectModelTypeShow(modelName string) string {
 	return llamaserver.ModelTypeFromName(modelName)
 }
 
-func printAPIEndpoints(slot1Port, slot2Port, lanIP, tsIP string) {
+func printAPIEndpoints(out *bytes.Buffer, slot1Port, slot2Port, lanIP, tsIP string) {
 	host := bestRemoteIP(lanIP, tsIP)
 
 	tbl := ui.NewTable("OpenAI-Compatible API", "SERVICE", "ENDPOINT")
 	tbl.AddRow("Ollama", fmt.Sprintf("http://%s:11434/v1", host))
-	tbl.AddRow("llama-server (slot-1)", fmt.Sprintf("http://%s:%s/v1", host, slot1Port))
+	tbl.AddRow("Inference (slot-1)", fmt.Sprintf("http://%s:%s/v1", host, slot1Port))
 	if slot1Port != slot2Port {
-		tbl.AddRow("llama-server (slot-2)", fmt.Sprintf("http://%s:%s/v1", host, slot2Port))
+		tbl.AddRow("Inference (slot-2)", fmt.Sprintf("http://%s:%s/v1", host, slot2Port))
 	}
-	tbl.Print()
+	_ = tbl.PrintTo(out)
 }
 
-func printClientExamples(slot1Port, slot2Port, lanIP, tsIP string) {
+func printClientExamples(out *bytes.Buffer, slot1Port, slot2Port, lanIP, tsIP string) {
 	host := bestRemoteIP(lanIP, tsIP)
 
-	ui.Info("OpenCode / other clients:")
-	fmt.Printf("  # Ollama (OpenAI-compatible)\n")
-	fmt.Printf("  OPENAI_API_BASE=http://%s:11434/v1 OPENAI_API_KEY=unused\n", host)
-	fmt.Printf("  # llama-server slot-1\n")
-	fmt.Printf("  OPENAI_API_BASE=http://%s:%s/v1 OPENAI_API_KEY=unused\n", host, slot1Port)
+	fmt.Fprintf(out, "  %s OpenCode / other clients:\n", ui.InfoStyle.Render("→"))
+	fmt.Fprintln(out, "  # Ollama (OpenAI-compatible)")
+	fmt.Fprintf(out, "  OPENAI_API_BASE=http://%s:11434/v1 OPENAI_API_KEY=unused\n", host)
+	fmt.Fprintln(out, "  # Inference slot-1 (use the running backend's host and credentials)")
+	fmt.Fprintf(out, "  OPENAI_API_BASE=http://%s:%s/v1\n", host, slot1Port)
 	if slot1Port != slot2Port {
-		fmt.Printf("  # llama-server slot-2\n")
-		fmt.Printf("  OPENAI_API_BASE=http://%s:%s/v1 OPENAI_API_KEY=unused\n", host, slot2Port)
+		fmt.Fprintln(out, "  # Inference slot-2 (use the running backend's host and credentials)")
+		fmt.Fprintf(out, "  OPENAI_API_BASE=http://%s:%s/v1\n", host, slot2Port)
 	}
 }
 

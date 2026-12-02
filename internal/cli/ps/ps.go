@@ -193,7 +193,7 @@ func checkStrata() []processInfo {
 			}
 			line := strings.Join(args, " ")
 			p.Extra = inferenceDetails(strconv.Itoa(r.Context), extractFlag(line, "--kv"),
-				strconv.FormatBool(r.Vision()), p.SpecType, extractFlag(line, "--mtp"))
+				strconv.FormatBool(r.Vision()), p.SpecType)
 		}
 		procs = append(procs, p)
 	}
@@ -262,7 +262,7 @@ func checkVLLMNative() []processInfo {
 				ctxLen = strconv.Itoa(cs)
 			}
 		}
-		p.Extra = inferenceDetails(ctxLen, extractFlag(line, "--kv-cache-dtype"), "", "", "")
+		p.Extra = inferenceDetails(ctxLen, extractFlag(line, "--kv-cache-dtype"), "", "")
 		procs = append(procs, p)
 	}
 	return procs
@@ -427,7 +427,7 @@ func checkLlamaServers() []processInfo {
 			} else if drafter != "" {
 				p.SpecType = "draft"
 			}
-			p.Extra = inferenceDetails(ctxSize, cacheK, strconv.FormatBool(mmproj != ""), p.SpecType, drafter)
+			p.Extra = inferenceDetails(ctxSize, cacheK, strconv.FormatBool(mmproj != ""), p.SpecType)
 
 			if port != "" {
 				p.Health = checkHealth(port)
@@ -495,7 +495,7 @@ func checkVLLMContainers() []processInfo {
 				ctxSize = strconv.Itoa(cs)
 			}
 		}
-		p.Extra = inferenceDetails(ctxSize, "", "", "", "")
+		p.Extra = inferenceDetails(ctxSize, "", "", "")
 
 		procs = append(procs, p)
 	}
@@ -566,12 +566,9 @@ func checkHealth(port string) string {
 }
 
 // Keep both status tables consistent, without treating unknown settings as disabled.
-func inferenceDetails(ctxSize, kv, vision, spec, drafter string) string {
-	if drafter != "" {
-		drafter = filepath.Base(drafter)
-	}
-	values := []string{ctxSize, kv, vision, spec, drafter}
-	keys := []string{"ctx", "kv", "vision", "spec", "draft"}
+func inferenceDetails(ctxSize, kv, vision, spec string) string {
+	values := []string{ctxSize, kv, vision, spec}
+	keys := []string{"ctx", "kv", "vision", "spec"}
 	for i, value := range values {
 		if value == "" {
 			value = "-"

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jparrill/auriga-cli/internal/cli/benchmark"
@@ -16,6 +18,7 @@ import (
 )
 
 func NewRootCmd() *cobra.Command {
+	var cfgFile string
 	cmd := &cobra.Command{
 		Use:   "auriga",
 		Short: "AI server management CLI for auriga",
@@ -38,7 +41,7 @@ Examples:
   auriga ps                                  # Show running components`,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			ui.InitLogger(config.Verbose)
-			return nil
+			return initViper(cfgFile)
 		},
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -48,10 +51,7 @@ Examples:
 	cmd.PersistentFlags().BoolVar(&config.DryRun, "dry-run", false, "Print commands without executing")
 	cmd.PersistentFlags().BoolVarP(&config.Yes, "yes", "y", false, "Skip confirmation prompts")
 
-	var cfgFile string
 	cmd.PersistentFlags().StringVar(&cfgFile, "config", "", "Config file (default ~/.config/auriga/config.yaml)")
-
-	cobra.OnInitialize(func() { initViper(cfgFile) })
 
 	cmd.AddCommand(newVersionCmd())
 	cmd.AddCommand(profile.NewProfileCmd())
@@ -64,7 +64,7 @@ Examples:
 	return cmd
 }
 
-func initViper(cfgFile string) {
+func initViper(cfgFile string) error {
 	if cfgFile != "" {
 		viper.SetConfigFile(cfgFile)
 	} else {
@@ -110,5 +110,11 @@ func initViper(cfgFile string) {
 	viper.SetDefault("benchmark.max_retries", 5)
 	viper.SetDefault("benchmark.gen_timeout", 900)
 
-	viper.ReadInConfig()
+	if err := viper.ReadInConfig(); err != nil {
+		var missing viper.ConfigFileNotFoundError
+		if cfgFile != "" || !errors.As(err, &missing) {
+			return fmt.Errorf("load Auriga configuration: %w", err)
+		}
+	}
+	return nil
 }

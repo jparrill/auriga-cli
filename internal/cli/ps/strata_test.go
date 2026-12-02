@@ -107,7 +107,7 @@ func TestStrataDiscovery(t *testing.T) {
 			g.Expect(procs[0].Component).To(Equal("strata"))
 			if tt.managed {
 				g.Expect(procs[0].SpecType).To(Equal("mtp"))
-				g.Expect(procs[0].Extra).To(Equal("ctx:131072 kv:q4_0 vision:true spec:mtp draft:-"))
+				g.Expect(procs[0].Extra).To(Equal("ctx:131072 kv:q4_0 vision:true spec:mtp"))
 			}
 		})
 	}

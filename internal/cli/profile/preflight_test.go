@@ -7,8 +7,54 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jparrill/auriga-cli/internal/profilecatalog"
+	. "github.com/onsi/gomega"
 	"github.com/spf13/viper"
 )
+
+func TestVLLMBinaryResolution(t *testing.T) {
+	tests := []struct {
+		name, profileBin, defaultBin, want string
+	}{
+		{
+			name:       "When a profile configures a wrapper, it should take precedence over the global launcher",
+			profileBin: "~/bin/vllm-serve", defaultBin: "/opt/vllm", want: "bin/vllm-serve",
+		},
+		{
+			name:       "When only the global vLLM launcher is configured, it should use that launcher",
+			defaultBin: "/opt/vllm", want: "/opt/vllm",
+		},
+		{
+			name: "When no vLLM launcher is configured, it should use vllm from PATH",
+			want: "vllm",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			viper.Set("profiles.native", map[string]any{
+				"backend": "vllm", "model_dir": t.TempDir(), "bin": tt.profileBin,
+			})
+			viper.Set("vllm.bin", tt.defaultBin)
+			viper.Set("llama_server.bin", "~/bin/vllm-serve")
+
+			preflight, err := resolveVLLMPreflight("native", 4096, 2)
+			g.Expect(err).NotTo(HaveOccurred())
+			want := tt.want
+			if strings.HasPrefix(want, "bin/") {
+				want = filepath.Join(home, want)
+			}
+			g.Expect(preflight.Binary).To(Equal(want))
+			profiles := profilecatalog.List(viper.GetViper())
+			g.Expect(profiles).To(HaveLen(1))
+			g.Expect(profiles[0].Binary).To(Equal(want))
+		})
+	}
+}
 
 func TestResolveProfilePreflight_ValidProfile(t *testing.T) {
 	viper.Reset()

@@ -81,12 +81,14 @@ func Bin() string {
 }
 
 func BinForProfile(profileName string) string {
-	if profileName != "" {
-		if b := viper.GetString(fmt.Sprintf("profiles.%s.bin", profileName)); b != "" {
-			return config.ExpandHome(b)
-		}
+	return ResolveBinary(viper.GetString(fmt.Sprintf("profiles.%s.bin", profileName)), viper.GetString("llama_server.bin"))
+}
+
+func ResolveBinary(profileBin, defaultBin string) string {
+	if profileBin != "" {
+		return config.ExpandHome(profileBin)
 	}
-	return Bin()
+	return config.ExpandHome(defaultBin)
 }
 
 func AllBinPaths() []string {

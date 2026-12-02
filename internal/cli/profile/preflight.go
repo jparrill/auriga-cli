@@ -7,6 +7,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/vllm"
 	"github.com/spf13/viper"
 )
 
@@ -113,19 +114,11 @@ func resolveVLLMPreflight(name string, ctxSize, slot int) (vllmPreflight, error)
 		return vllmPreflight{}, fmt.Errorf("model directory not found: %s", modelDir)
 	}
 
-	bin := llamaserver.BinForProfile(name)
-	if bin == "" || bin == llamaserver.Bin() {
-		bin = config.ExpandHome(viper.GetString("vllm.bin"))
-	}
-	if bin == "" {
-		bin = "vllm"
-	}
-
 	return vllmPreflight{
 		Name:        name,
 		ModelDir:    modelDir,
 		Port:        llamaserver.SlotPort(slot),
-		Binary:      bin,
+		Binary:      vllm.ResolveBinary(viper.GetString(profileKey+".bin"), viper.GetString("vllm.bin")),
 		Flags:       append([]string(nil), viper.GetStringSlice(profileKey+".flags")...),
 		ContextSize: ctxSize,
 	}, nil

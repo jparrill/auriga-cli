@@ -1,6 +1,7 @@
 package show
 
 import (
+	"bytes"
 	"os"
 	"testing"
 
@@ -158,8 +159,9 @@ func TestRunShowConfig_NoProfiles(t *testing.T) {
 	viper.Set("llama_server.slot_1_port", 8090)
 	viper.Set("llama_server.slot_2_port", 8091)
 
-	err := runShowConfig()
-	if err != nil {
-		t.Errorf("When no profiles, runShowConfig should not error, got: %v", err)
+	var out, diagnostics bytes.Buffer
+	err := runShowConfig(&out, &diagnostics)
+	if err != nil || out.Len() == 0 || diagnostics.Len() != 0 {
+		t.Errorf("expected connection information without diagnostics, got %q; diagnostics: %q; error: %v", out.String(), diagnostics.String(), err)
 	}
 }

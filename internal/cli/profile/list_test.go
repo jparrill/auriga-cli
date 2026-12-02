@@ -1,13 +1,13 @@
 package profile
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/jparrill/auriga-cli/internal/strata"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/viper"
 )
@@ -33,41 +33,22 @@ func TestProfileListStrata(t *testing.T) {
 			t.Cleanup(viper.Reset)
 			dir := t.TempDir()
 			pack := filepath.Join(dir, "edge0-120b-q3k")
-			g.Expect(os.MkdirAll(filepath.Join(pack, "tokenizer"), 0700)).To(Succeed())
-			files := map[string]string{
-				"model.json": `{"model_name":"edge0-120b-q3k","context":131072}`,
-				"dense.bin":  "dense", "experts.bin": "experts", "index.txt": "index",
-				"model-skeleton.gguf": "skeleton", "tokenizer/tokenizer.json": "{}",
-			}
-			inventory := strata.Inventory{Revision: strings.Repeat("1", 40), Files: map[string]int64{}}
-			for name, content := range files {
-				g.Expect(os.WriteFile(filepath.Join(pack, name), []byte(content), 0600)).To(Succeed())
-				inventory.Files[name] = int64(len(content))
-			}
-			data, err := json.Marshal(inventory)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(os.WriteFile(filepath.Join(dir, "inventory.json"), data, 0600)).To(Succeed())
-			for _, name := range []string{"python", "server.py", "strata", "api-key"} {
-				g.Expect(os.WriteFile(filepath.Join(dir, name), []byte("private"), 0600)).To(Succeed())
-			}
 			engine := filepath.Join(dir, "strata")
 			exe := engine
 			if tt.relative {
 				engine = filepath.Join(pack, "strata")
-				g.Expect(os.WriteFile(engine, []byte("engine"), 0600)).To(Succeed())
 				exe = "./strata"
 			}
-			data, err = json.Marshal(map[string]any{
+			data, err := json.Marshal(map[string]any{
 				"cwd": pack, "host": "127.0.0.1", "model_name": "edge0-120b-q3k",
 				"exe": exe, "args": []string{"--spec", "4"},
-				"vision": map[string]string{"exe": engine, "model": "model-skeleton.gguf", "mmproj": "model-skeleton.gguf"},
+				"vision":  map[string]string{"exe": engine, "model": "model-skeleton.gguf", "mmproj": "model-skeleton.gguf"},
+				"api_key": "private",
 			})
 			g.Expect(err).NotTo(HaveOccurred())
 			if !tt.unavailable {
 				g.Expect(os.WriteFile(filepath.Join(dir, "runtime.json"), data, 0600)).To(Succeed())
 			}
-			viper.Set("strata.python", filepath.Join(dir, "python"))
-			viper.Set("strata.server", filepath.Join(dir, "server.py"))
 			viper.Set("profiles.edge0-120b-strata", map[string]any{
 				"backend": "strata", "type": "moe", "repo": tt.repo, "model_dir": pack,
 				"runtime_config": filepath.Join(dir, "runtime.json"),
@@ -76,9 +57,13 @@ func TestProfileListStrata(t *testing.T) {
 			if tt.mixed {
 				viper.Set("profiles.llama", map[string]any{"model": "model.gguf", "bin": "/opt/llama-server"})
 			}
-			output := captureValidateOutput(t, func() {
-				g.Expect(runProfileList()).To(Succeed())
-			})
+			var stdout, stderr bytes.Buffer
+			cmd := newProfileListCmd()
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs([]string{})
+			g.Expect(cmd.Execute()).To(Succeed())
+			output := stdout.String()
 			g.Expect(output).To(ContainSubstring("BIN"))
 			for line := range strings.SplitSeq(output, "\n") {
 				if strings.HasPrefix(strings.TrimSpace(line), "edge0-120b-strata ") {
@@ -101,6 +86,7 @@ func TestProfileListStrata(t *testing.T) {
 			}
 			g.Expect(output).To(ContainSubstring("edge0-120b-strata"))
 			g.Expect(output).NotTo(ContainSubstring("private"))
+			g.Expect(stderr.String()).NotTo(ContainSubstring("private"))
 			if tt.mixed {
 				g.Expect(output).To(ContainSubstring("/opt/llama-server"))
 			}

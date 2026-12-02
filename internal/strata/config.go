@@ -282,6 +282,10 @@ func requireFile(path, dir string) error {
 func (r Runtime) Model() string { s, _ := r.Config["model_name"].(string); return s }
 func (r Runtime) Spec() string {
 	args, _ := r.Config["args"].([]any)
+	return runtimeSpec(args)
+}
+
+func runtimeSpec(args []any) string {
 	for i, a := range args {
 		if a == "--mtp" || (a == "--spec" && i+1 < len(args) && args[i+1] != "0") {
 			return "mtp"
@@ -290,6 +294,36 @@ func (r Runtime) Spec() string {
 	return "-"
 }
 func (r Runtime) Vision() bool { return r.Config["vision"] != nil }
+
+type RuntimeDescription struct {
+	Model, Binary, Host, Spec string
+	Vision                    bool
+}
+
+// DescribeRuntime reads display metadata without validating the pack or reading the key file.
+func DescribeRuntime(path, modelDir string) (RuntimeDescription, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return RuntimeDescription{}, err
+	}
+	var runtime struct {
+		Model  string `json:"model_name"`
+		Binary string `json:"exe"`
+		Host   string `json:"host"`
+		Args   []any  `json:"args"`
+		Vision *struct{}
+	}
+	if err := json.Unmarshal(data, &runtime); err != nil {
+		return RuntimeDescription{}, err
+	}
+	if runtime.Binary != "" && !filepath.IsAbs(runtime.Binary) {
+		runtime.Binary = filepath.Join(modelDir, runtime.Binary)
+	}
+	return RuntimeDescription{
+		Model: runtime.Model, Binary: runtime.Binary, Host: runtime.Host,
+		Spec: runtimeSpec(runtime.Args), Vision: runtime.Vision != nil,
+	}, nil
+}
 
 // Protect pack files even when a GGUF directory contains symlinks into a pack.
 func ContainsFile(path string) bool {

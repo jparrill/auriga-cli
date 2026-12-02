@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/mattn/go-runewidth"
@@ -42,45 +44,51 @@ func (t *Table) AddRow(values ...string) {
 }
 
 func (t *Table) Print() {
+	_ = t.PrintTo(os.Stdout)
+}
+
+func (t *Table) PrintTo(w io.Writer) error {
+	var out strings.Builder
 	if t.Title != "" {
-		fmt.Printf("\n  %s\n", BoldStyle.Render(t.Title))
+		fmt.Fprintf(&out, "\n  %s\n", BoldStyle.Render(t.Title))
 	}
 
 	totalWidth := 0
 	// Print header
-	fmt.Print("  ")
+	out.WriteString("  ")
 	for i, col := range t.Columns {
 		if i > 0 {
-			fmt.Print("  ")
+			out.WriteString("  ")
 			totalWidth += 2
 		}
 		hPad := col.Width - runewidth.StringWidth(col.Header)
 		if hPad < 0 {
 			hPad = 0
 		}
-		fmt.Print(col.Header + strings.Repeat(" ", hPad))
+		out.WriteString(col.Header + strings.Repeat(" ", hPad))
 		totalWidth += col.Width
 	}
-	fmt.Println()
-	fmt.Printf("  %s\n", strings.Repeat("─", totalWidth))
+	out.WriteString("\n  " + strings.Repeat("─", totalWidth) + "\n")
 
 	// Print rows
 	for _, row := range t.Rows {
-		fmt.Print("  ")
+		out.WriteString("  ")
 		for i, col := range t.Columns {
 			if i > 0 {
-				fmt.Print("  ")
+				out.WriteString("  ")
 			}
 			val := row[i]
 			padding := col.Width - visibleWidth(val)
 			if padding < 0 {
 				padding = 0
 			}
-			fmt.Print(val + strings.Repeat(" ", padding))
+			out.WriteString(val + strings.Repeat(" ", padding))
 		}
-		fmt.Println()
+		out.WriteByte('\n')
 	}
-	fmt.Println()
+	out.WriteByte('\n')
+	_, err := io.WriteString(w, out.String())
+	return err
 }
 
 func visibleWidth(s string) int {
