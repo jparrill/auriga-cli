@@ -154,8 +154,14 @@ func SyncProfile(name string) SyncResult {
 	if mtpDrafter != "" {
 		drafterPath := filepath.Join(ggufDir, mtpDrafter)
 		mtpDrafterExists = fileExists(drafterPath)
-		if mtpDrafterExists && mtpDrafterRepo != "" {
-			mtpDrafterExists = verifyFile(name, mtpDrafter, drafterPath, mtpDrafterRepo, mtpDrafter)
+		if mtpDrafterExists {
+			sourceRepo := mtpDrafterRepo
+			if sourceRepo == "" {
+				sourceRepo = repo
+			}
+			if sourceRepo != "" {
+				mtpDrafterExists = verifyFile(name, mtpDrafter, drafterPath, sourceRepo, mtpDrafter)
+			}
 		}
 	}
 
@@ -216,10 +222,12 @@ func SyncProfile(name string) SyncResult {
 
 		for _, f := range filesToDownload {
 			fPath := filepath.Join(ggufDir, f)
-			if fileExists(fPath) {
+			if fileExists(fPath) && verifyFile(name, f, fPath, repo, f) {
 				continue
 			}
-			os.MkdirAll(filepath.Dir(fPath), 0755)
+			if err := os.MkdirAll(filepath.Dir(fPath), 0755); err != nil {
+				return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+			}
 			url := huggingface.DownloadURL(repo, f)
 			label := fmt.Sprintf("[%s] %s", name, f)
 			err := exec.DownloadFile(ctx, url, fPath, label, exec.DownloadOpts{Resume: true})
@@ -227,6 +235,9 @@ func SyncProfile(name string) SyncResult {
 				detail := fmt.Sprintf("model download failed: %v", err)
 				ui.Fail(fmt.Sprintf("[%s] %s", name, detail))
 				return SyncResult{Name: name, Status: "fail", Detail: detail}
+			}
+			if !verifyFileIntegrity(name, f, fPath, repo, f, true) {
+				return failedDownloadVerification(name, fPath)
 			}
 			info, _ := os.Stat(fPath)
 			if info != nil {
@@ -238,14 +249,18 @@ func SyncProfile(name string) SyncResult {
 
 	if !mmprojExists {
 		profileMmprojDir := filepath.Join(mmprojDir, name)
-		os.MkdirAll(profileMmprojDir, 0755)
+		if err := os.MkdirAll(profileMmprojDir, 0755); err != nil {
+			return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+		}
 		originalName := repoFilename(mmproj, repo)
 		url := huggingface.DownloadURL(repo, originalName)
 		mmprojPath := filepath.Join(profileMmprojDir, mmproj)
 		label := fmt.Sprintf("[%s] %s", name, mmproj)
 		err := exec.DownloadFile(ctx, url, mmprojPath, label, exec.DownloadOpts{Resume: true})
 		if err != nil {
-			os.Remove(mmprojPath)
+			if err := os.Remove(mmprojPath); err != nil && !os.IsNotExist(err) {
+				return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+			}
 			url = huggingface.DownloadURL(repo, mmproj)
 			err = exec.DownloadFile(ctx, url, mmprojPath, label, exec.DownloadOpts{Resume: true})
 			if err != nil {
@@ -253,6 +268,10 @@ func SyncProfile(name string) SyncResult {
 				ui.Fail(fmt.Sprintf("[%s] %s", name, detail))
 				return SyncResult{Name: name, Status: "fail", Detail: detail}
 			}
+			originalName = mmproj
+		}
+		if !verifyFileIntegrity(name, mmproj, mmprojPath, repo, originalName, true) {
+			return failedDownloadVerification(name, mmprojPath)
 		}
 		ui.Ok(fmt.Sprintf("[%s] Downloaded: %s", name, mmproj))
 	}
@@ -265,7 +284,8 @@ func SyncProfile(name string) SyncResult {
 			continue
 		}
 		drafterPath := filepath.Join(ggufDir, drafter.file)
-		if fileExists(drafterPath) {
+		if (drafter.field == "mtp_drafter" && mtpDrafterExists) ||
+			(drafter.field == "dflash" && dflashExists) {
 			continue
 		}
 		sourceRepo := drafter.drafterRepo
@@ -283,6 +303,9 @@ func SyncProfile(name string) SyncResult {
 			detail := fmt.Sprintf("%s download failed: %v", drafter.field, err)
 			ui.Fail(fmt.Sprintf("[%s] %s", name, detail))
 			return SyncResult{Name: name, Status: "fail", Detail: detail}
+		}
+		if !verifyFileIntegrity(name, drafter.file, drafterPath, sourceRepo, drafter.file, true) {
+			return failedDownloadVerification(name, drafterPath)
 		}
 		info, _ := os.Stat(drafterPath)
 		if info != nil {
@@ -345,12 +368,44 @@ func repoFilename(profileName, repo string) string {
 	return profileName
 }
 
-// verifyFile checks size and SHA256 hash of a local file against HuggingFace.
-// Returns true if file is valid, false if incomplete or corrupted.
+func failedDownloadVerification(name, path string) SyncResult {
+	// Keep invalid bytes for inspection, but do not leave a mixed-revision file
+	// where a subsequent switch could mistake it for an existing local revision.
+	detail := fmt.Sprintf("download verification failed: %s", path)
+	saved, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".invalid-*")
+	if err == nil {
+		err = saved.Close()
+		if err == nil {
+			err = os.Rename(path, saved.Name())
+		}
+		if err == nil {
+			detail += fmt.Sprintf("; saved as %s — sync again for a fresh download", saved.Name())
+		}
+	}
+	if err != nil {
+		detail += fmt.Sprintf("; could not move invalid file aside: %v", err)
+	}
+	ui.Fail(fmt.Sprintf("[%s] %s", name, detail))
+	return SyncResult{Name: name, Status: "fail", Detail: detail}
+}
+
+// verifyFile rejects incomplete files but allows existing local revisions whose
+// hashes differ from the current upstream, with a warning.
 func verifyFile(profileName, displayName, localPath, repo, repoFilename string) bool {
+	return verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename, false)
+}
+
+// Downloads must match upstream, including their hash, before reporting success.
+func verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename string, strict bool) bool {
+	if strict && config.DryRun {
+		return true
+	}
 	expectedHash, expectedSize, err := huggingface.ExpectedHash(repo, repoFilename)
 	if err != nil {
-		return true
+		if strict {
+			ui.Warn(fmt.Sprintf("[%s] Cannot verify download: %v", profileName, err))
+		}
+		return !strict
 	}
 
 	info, _ := os.Stat(localPath)
@@ -359,8 +414,13 @@ func verifyFile(profileName, displayName, localPath, repo, repoFilename string) 
 	}
 
 	if expectedSize > 0 && info.Size() < expectedSize {
-		ui.Warn(fmt.Sprintf("[%s] Incomplete: %s (%s, expected %s)",
-			profileName, displayName, exec.FormatSize(info.Size()), exec.FormatSize(expectedSize)))
+		ui.Warn(fmt.Sprintf("[%s] Incomplete: %s (%s, expected %s; %d bytes missing)",
+			profileName, displayName, exec.FormatSize(info.Size()), exec.FormatSize(expectedSize), expectedSize-info.Size()))
+		return false
+	}
+	if strict && expectedSize > 0 && info.Size() != expectedSize {
+		ui.Warn(fmt.Sprintf("[%s] Size mismatch: %s (%d bytes, expected %d)",
+			profileName, displayName, info.Size(), expectedSize))
 		return false
 	}
 
@@ -372,13 +432,13 @@ func verifyFile(profileName, displayName, localPath, repo, repoFilename string) 
 	localHash, hashErr := exec.HashFileSHA256(localPath, label)
 	if hashErr != nil {
 		ui.Warn(fmt.Sprintf("[%s] Cannot verify hash: %v", profileName, hashErr))
-		return true
+		return !strict
 	}
 
 	if localHash != expectedHash {
 		ui.Warn(fmt.Sprintf("[%s] SHA256 mismatch: %s (local file differs from HuggingFace, may be a different version)",
 			profileName, displayName))
-		return true
+		return !strict
 	}
 
 	ui.Ok(fmt.Sprintf("[%s] Verified: %s", profileName, displayName))

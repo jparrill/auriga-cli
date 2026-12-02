@@ -248,6 +248,15 @@ external adapter, including external MTP drafters.
 
 MTP + vision (mmproj) works on llama-server b9601+: text turns get MTP acceleration, vision turns auto-fallback.
 
+## Profile Sync Verification
+
+`profile sync` resumes incomplete model files, split shards, projectors, and
+drafters, then checks the downloaded size and upstream SHA256 when available.
+If verification fails, sync exits with an error and moves the invalid download
+to a sibling `.invalid-*` file for inspection. Run sync again for a fresh download;
+an old local revision cannot necessarily be resumed against updated upstream weights.
+Existing local files with a different SHA256 retain their warning-only behavior.
+
 ## Profile Cleanup
 
 ```bash
