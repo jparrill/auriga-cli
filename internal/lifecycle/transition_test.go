@@ -201,10 +201,12 @@ func TestSlotExperiment(t *testing.T) {
 		name        string
 		withPrior   bool
 		cancelTrial bool
+		stopFailure bool
 	}{
 		{name: "When the slot had an occupant, it should restore it rather than the sweep profile", withPrior: true},
 		{name: "When the slot was empty, it should stop the trial and leave it empty"},
 		{name: "When a trial is cancelled, it should restore the original occupant with its own context", withPrior: true, cancelTrial: true},
+		{name: "When trial cleanup fails after releasing the port, it should still restore the original occupant", withPrior: true, stopFailure: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -234,10 +236,15 @@ func TestSlotExperiment(t *testing.T) {
 				if tt.cancelTrial {
 					cancel()
 				}
+				if tt.stopFailure {
+					env.stopError = errors.New("stop reported failure")
+				}
 				return ctx.Err()
 			})
 			if tt.cancelTrial {
 				g.Expect(err).To(MatchError(context.Canceled))
+			} else if tt.stopFailure {
+				g.Expect(err).To(MatchError(ContainSubstring("restored previous")))
 			} else {
 				g.Expect(err).NotTo(HaveOccurred())
 			}

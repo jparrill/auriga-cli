@@ -1,13 +1,17 @@
 package lifecycle
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,6 +19,46 @@ import (
 	"github.com/jparrill/auriga-cli/internal/ui"
 	. "github.com/onsi/gomega"
 )
+
+func TestDaemonCancellationReapsCandidate(t *testing.T) {
+	t.Run("When a daemon launch is cancelled before readiness, it should reap the candidate", func(t *testing.T) {
+		g := NewWithT(t)
+		dir := t.TempDir()
+		t.Setenv("TMPDIR", dir)
+		pidPath := filepath.Join(dir, "candidate.pid")
+		executable := filepath.Join(dir, "candidate")
+		g.Expect(os.WriteFile(executable, []byte(`#!/bin/sh
+printf '%s\n' "$$" > "$1"
+exec /bin/sleep 120
+`), 0700)).To(Succeed())
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(srv.Close)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		g.Expect(err).NotTo(HaveOccurred())
+		port := listener.Addr().(*net.TCPAddr).Port
+		g.Expect(listener.Close()).To(Succeed())
+		launch := DirectLaunch{Binary: executable, Args: []string{pidPath}, Port: port,
+			Endpoint: inference.Endpoint{URL: srv.URL, Backend: "llama-server"}, Timeout: 5 * time.Second}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { result <- launch.Start(ctx) }()
+		var pid int
+		g.Eventually(func() error {
+			data, err := os.ReadFile(pidPath)
+			if err != nil {
+				return err
+			}
+			pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+			return err
+		}).Should(Succeed())
+		cancel()
+		g.Eventually(result).Should(Receive(MatchError(context.Canceled)))
+		g.Expect(errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)).To(BeTrue())
+	})
+}
 
 func TestPersistentLaunchFailureStages(t *testing.T) {
 	tests := []struct {
