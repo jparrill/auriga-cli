@@ -5,7 +5,27 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/spf13/viper"
 )
+
+func TestProtectedGGUFs(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	t.Setenv("PATH", t.TempDir())
+	viper.Set("profiles.main.model", "nested/model-00001-of-00002.gguf")
+	viper.Set("profiles.main.mmproj", "vision.gguf")
+	viper.Set("profiles.main.dflash", "draft.gguf")
+	protected := protectedGGUFs()
+	for _, file := range []string{"model-00001-of-00002.gguf", "model-00002-of-00002.gguf", "vision.gguf", "draft.gguf"} {
+		if !protected[file] {
+			t.Errorf("configured asset %q was not protected", file)
+		}
+	}
+	if protected["orphan.gguf"] {
+		t.Error("unreferenced asset should remain eligible for manual selection")
+	}
+}
 
 func TestCollectGGUFCandidates(t *testing.T) {
 	tests := []struct {
@@ -119,7 +139,7 @@ func TestFormatSize(t *testing.T) {
 
 func TestNewModelPruneCmd(t *testing.T) {
 	tests := []struct {
-		name string
+		name  string
 		check func(t *testing.T)
 	}{
 		{

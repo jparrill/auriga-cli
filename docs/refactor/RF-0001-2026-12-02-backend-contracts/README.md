@@ -1,6 +1,6 @@
 # RF-0001 — Backend contracts and a consistent CLI
 
-- **Status:** Proposed
+- **Status:** In progress
 - **Opened:** 2026-12-02
 - **Baseline:** `0d55324`
 - **Scope of this proposal:** Investigation and implementation plan. No code, configuration, storage, or deployment changes.
@@ -34,3 +34,7 @@ Compatibility working assumption: retain public commands, existing flags, script
 4. [Storage evaluation](storage.md) — ownership of existing data, options, recommendation, and grounds to reconsider.
 
 Success means adding a provider changes its implementation, registration, configuration decoding where necessary, and conformance fixtures. It does not require adding provider branches or new table layouts to `ps`, `profile list`, `benchmark run`, or `show perf`. Existing providers remain fully usable during migration.
+
+## Implementation progress
+
+The `dev` branch contains initial configured metadata, runtime discovery, managed lifecycle, measurement, sweep, and asset-safety changes. It is not yet a completed implementation of every acceptance gate above. In particular, preserve existing runtime formats and validate recovery, safety, and reporting independently before promoting it to `main`. The baseline audit describes `0d55324`, not the current behavior.

@@ -1,19 +1,24 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/charmbracelet/huh"
+	"github.com/jparrill/auriga-cli/internal/cli/profile"
 	"github.com/jparrill/auriga-cli/internal/config"
+	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/ollama"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 type pruneCandidate struct {
@@ -70,6 +75,11 @@ func runModelPrune(backend string) error {
 		mmprojCandidates := collectGGUFCandidates(llamaserver.MMProjDir(), "mmproj")
 		candidates = append(candidates, mmprojCandidates...)
 	}
+
+	protected := protectedGGUFs()
+	candidates = slices.DeleteFunc(candidates, func(candidate pruneCandidate) bool {
+		return candidate.Backend != "ollama" && protected[filepath.Base(candidate.Path)]
+	})
 
 	if len(candidates) == 0 {
 		ui.Info("No models found to prune")
@@ -138,6 +148,32 @@ func runModelPrune(backend string) error {
 	}
 
 	return nil
+}
+
+// Never offer configured or observed files as explicit deletion candidates.
+func protectedGGUFs() map[string]bool {
+	protected := make(map[string]bool)
+	add := func(file string) {
+		if file == "" {
+			return
+		}
+		protected[filepath.Base(file)] = true
+		for _, part := range profile.SplitFiles(file) {
+			protected[filepath.Base(part)] = true
+		}
+	}
+	for name := range viper.GetStringMap("profiles") {
+		key := "profiles." + name + "."
+		for _, field := range []string{"model", "mmproj", "dflash", "mtp_drafter"} {
+			add(viper.GetString(key + field))
+		}
+	}
+	for _, instance := range instances.Observe(context.Background()).Instances {
+		for _, file := range instance.Assets {
+			add(file)
+		}
+	}
+	return protected
 }
 
 func collectOllamaCandidates() ([]pruneCandidate, error) {
