@@ -164,3 +164,56 @@ func runManagedStop(ctx context.Context, name string) error {
 	}
 	return errors.Join(failures...)
 }
+
+// TuneProfile keeps temporary flags and binary choices off disk. The callback
+// runs while the selected slot is reserved and receives each verified trial.
+func TuneProfile(ctx context.Context, name string, slotNumber int, run func(start func(string, []string) (instances.Instance, error)) error) error {
+	if err := validateSlot(slotNumber); err != nil {
+		return err
+	}
+	profiles := profilecatalog.List(viper.GetViper())
+	var selected profilecatalog.Profile
+	for _, profile := range profiles {
+		if profile.Name == name {
+			selected = profile
+			break
+		}
+	}
+	if selected.Backend != "llama-server" {
+		return fmt.Errorf("profile %q does not support llama-server sweep parameters", name)
+	}
+	port := config.SlotPort(slotNumber)
+	if port > 65535 || config.SlotPort(1) == config.SlotPort(2) {
+		return fmt.Errorf("inference slots must have distinct valid ports")
+	}
+	if viper.IsSet("profiles."+name+".port") && selected.Port != port {
+		return fmt.Errorf("profile %q is pinned to port %s, incompatible with slot %d (port %d)", name, ui.FormatPort(selected.Port), slotNumber, port)
+	}
+	env := managedEnvironment{profiles}
+	active, err := env.Inspect(ctx, port)
+	if err != nil {
+		return err
+	}
+	var approved *instances.Instance
+	switch len(active) {
+	case 0:
+	case 1:
+		approved = &active[0]
+	default:
+		return fmt.Errorf("ambiguous occupants on port %d", port)
+	}
+	request := launchRequest{profile: selected, slot: slotNumber, context: profileCtxSize(name), persistent: true, verify: true}
+	session := lifecycle.Slot{Port: port, Env: env}
+	return session.Experiment(ctx, approved, func(start func(string, lifecycle.Launch) (instances.Instance, error)) error {
+		return run(func(binary string, flags []string) (instances.Instance, error) {
+			request.overrideBinary, request.overrideFlags = binary, flags
+			request.profile.Flags = flags
+			launch, err := launchProviders[selected.Backend].prepare(request)
+			if err != nil {
+				return instances.Instance{}, err
+			}
+			request.verify = false // Same profile assets throughout this experiment.
+			return start(name, launch)
+		})
+	})
+}

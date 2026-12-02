@@ -79,6 +79,84 @@ func (s Slot) Stop(ctx context.Context, approved instances.Instance) error {
 	})
 }
 
+// Experiment reserves the slot across all trials and restores its original occupant.
+// Each trial is validated before its prepared launch is applied.
+func (s Slot) Experiment(ctx context.Context, approved *instances.Instance, run func(start func(string, Launch) (instances.Instance, error)) error) error {
+	return withLock(ctx, s.Port, func() (result error) {
+		current, err := s.occupant(ctx)
+		if err != nil {
+			return err
+		}
+		if !sameLaunch(approved, current) {
+			return fmt.Errorf("occupant of port %d changed; repeat the sweep", s.Port)
+		}
+		var recovery Launch
+		if current != nil {
+			recovery, err = s.Env.Recovery(ctx, *current)
+			if err != nil {
+				return fmt.Errorf("cannot prepare sweep recovery: %w", err)
+			}
+		}
+		changed := false
+		defer func() {
+			if !changed {
+				return
+			}
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			result = errors.Join(result, s.finishExperiment(restoreCtx, current, recovery))
+		}()
+		return run(func(profile string, launch Launch) (instances.Instance, error) {
+			observed, err := s.occupant(ctx)
+			if err != nil {
+				return instances.Instance{}, err
+			}
+			if !sameLaunch(current, observed) {
+				return instances.Instance{}, fmt.Errorf("occupant of port %d changed during sweep", s.Port)
+			}
+			if current != nil {
+				if err := s.Env.Stop(ctx, *current); err != nil {
+					return instances.Instance{}, err
+				}
+			}
+			changed, current = true, nil
+			if err := launch.Start(ctx); err != nil {
+				return instances.Instance{}, err
+			}
+			observed, err = s.occupant(context.WithoutCancel(ctx))
+			if err != nil {
+				return instances.Instance{}, err
+			}
+			if observed == nil || observed.Profile != profile {
+				return instances.Instance{}, fmt.Errorf("could not identify sweep profile %q on port %d", profile, s.Port)
+			}
+			current = observed
+			return *current, nil
+		})
+	})
+}
+
+func (s Slot) finishExperiment(ctx context.Context, trial *instances.Instance, recovery Launch) error {
+	current, err := s.occupant(ctx)
+	if err != nil {
+		return fmt.Errorf("sweep cleanup: %w", err)
+	}
+	if !sameLaunch(trial, current) {
+		return fmt.Errorf("sweep cleanup: occupant of port %d changed", s.Port)
+	}
+	if current != nil {
+		if err := s.Env.Stop(ctx, *current); err != nil {
+			return fmt.Errorf("stop sweep trial: %w", err)
+		}
+	}
+	if recovery != nil {
+		if err := recovery.Start(ctx); err != nil {
+			return fmt.Errorf("restore original sweep occupant: %w", err)
+		}
+	}
+	return nil
+}
+
 func (s Slot) occupant(ctx context.Context) (*instances.Instance, error) {
 	active, err := s.Env.Inspect(ctx, s.Port)
 	if err != nil {

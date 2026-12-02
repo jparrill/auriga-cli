@@ -155,34 +155,16 @@ func TestComboLabel(t *testing.T) {
 	}
 }
 
-func TestSetMappingValue(t *testing.T) {
-	t.Run("update existing key", func(t *testing.T) {
-		mapping := &yaml.Node{
-			Kind: yaml.MappingNode,
-			Content: []*yaml.Node{
-				{Kind: yaml.ScalarNode, Value: "bin"},
-				{Kind: yaml.ScalarNode, Value: "/old/path"},
-			},
-		}
-		setMappingValue(mapping, "bin", "/new/path")
-		if mapping.Content[1].Value != "/new/path" {
-			t.Errorf("expected /new/path, got %s", mapping.Content[1].Value)
-		}
-	})
-
-	t.Run("add new key", func(t *testing.T) {
-		mapping := &yaml.Node{
-			Kind:    yaml.MappingNode,
-			Content: []*yaml.Node{},
-		}
-		setMappingValue(mapping, "bin", "/new/path")
-		if len(mapping.Content) != 2 {
-			t.Fatalf("expected 2 nodes, got %d", len(mapping.Content))
-		}
-		if mapping.Content[0].Value != "bin" || mapping.Content[1].Value != "/new/path" {
-			t.Errorf("unexpected nodes: %s=%s", mapping.Content[0].Value, mapping.Content[1].Value)
-		}
-	})
+func TestTrialFlagsPreserveBase(t *testing.T) {
+	base := []string{"--batch-size=512", "--jinja", "-np", "2"}
+	combo := Combination{Parameters: map[string]string{"batch": "2048"}, Toggles: map[string]string{"np": "off"}}
+	got := strings.Join(trialFlags(base, combo), " ")
+	if !strings.Contains(got, "--batch-size=2048") || !strings.Contains(got, "--jinja") || strings.Contains(got, "-np") {
+		t.Fatalf("trial flags changed unexpected options: %s", got)
+	}
+	if strings.Join(base, " ") != "--batch-size=512 --jinja -np 2" {
+		t.Fatalf("base flags were modified: %v", base)
+	}
 }
 
 func TestSetFlagValue(t *testing.T) {
@@ -327,34 +309,6 @@ func TestApplyToggle(t *testing.T) {
 	})
 }
 
-func TestBackupRestoreConfig(t *testing.T) {
-	dir := t.TempDir()
-	configFile := filepath.Join(dir, "config.yaml")
-	backupFile := filepath.Join(dir, "config.yaml.backup")
-
-	original := []byte("profile: test\nthreads: 8\n")
-	os.WriteFile(configFile, original, 0644)
-
-	data, err := os.ReadFile(configFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = os.WriteFile(backupFile, data, 0644)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	os.WriteFile(configFile, []byte("profile: modified\n"), 0644)
-
-	restored, _ := os.ReadFile(backupFile)
-	os.WriteFile(configFile, restored, 0644)
-
-	result, _ := os.ReadFile(configFile)
-	if string(result) != string(original) {
-		t.Errorf("restore failed: got %q, want %q", string(result), string(original))
-	}
-}
-
 func TestResolvePort(t *testing.T) {
 	t.Run("default slot 1 port", func(t *testing.T) {
 		viper.Reset()
@@ -376,14 +330,14 @@ func TestResolvePort(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit profile port overrides slot", func(t *testing.T) {
+	t.Run("When a profile pins another port, it should still preview the requested slot port", func(t *testing.T) {
 		viper.Reset()
 		viper.Set("profiles.custom.port", 9090)
 		defer viper.Reset()
 
 		port := resolvePort(SweepConfig{Profile: "custom", Slot: 1})
-		if port != 9090 {
-			t.Errorf("expected 9090, got %d", port)
+		if port != 8090 {
+			t.Errorf("expected 8090, got %d", port)
 		}
 	})
 

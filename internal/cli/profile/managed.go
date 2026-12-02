@@ -28,6 +28,8 @@ type launchRequest struct {
 	profile            profilecatalog.Profile
 	slot, context      int
 	persistent, verify bool
+	overrideFlags      []string
+	overrideBinary     string
 }
 
 type launchProvider interface {
@@ -81,14 +83,22 @@ func (llamaLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
 			}
 		}
 	}
-	flags := profileFlagsWithVision(p.Flags, p.MMProjFile)
+	flags := p.Flags
+	if r.overrideFlags != nil {
+		flags = r.overrideFlags
+	}
+	flags = profileFlagsWithVision(flags, p.MMProjFile)
 	flags = injectDrafterFlags(p.Name, p.GGUFDir, flags)
 	args := []string{"-m", p.ModelPath, "--host", "0.0.0.0", "--port", strconv.Itoa(p.Port), "--ctx-size", strconv.Itoa(r.context)}
 	if p.MMProjPath != "" {
 		args = append(args, "--mmproj", p.MMProjPath)
 	}
 	env := []string{"AMD_VULKAN_ICD=RADV"}
-	return prepareDirect(r, p.Binary, p.Port, args, flags, env)
+	binary := p.Binary
+	if r.overrideBinary != "" {
+		binary = config.ExpandHome(r.overrideBinary)
+	}
+	return prepareDirect(r, binary, p.Port, args, flags, env)
 }
 
 type vllmLaunchProvider struct{}

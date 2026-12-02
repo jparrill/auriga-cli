@@ -1,6 +1,8 @@
 package sweep
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -8,13 +10,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/jparrill/auriga-cli/internal/cli/profile"
 	"github.com/jparrill/auriga-cli/internal/config"
-	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/perf"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -59,17 +60,17 @@ func runSweep(configPath, format string) error {
 	}
 
 	issues := validateSweepConfig(cfg)
-	var errors []string
+	var validationErrors []string
 	for _, issue := range issues {
 		if issue.Level == "error" {
-			errors = append(errors, issue.Message)
+			validationErrors = append(validationErrors, issue.Message)
 		}
 	}
-	if len(errors) > 0 {
-		for _, e := range errors {
+	if len(validationErrors) > 0 {
+		for _, e := range validationErrors {
 			ui.Warn(fmt.Sprintf("  ✗ %s", e))
 		}
-		return fmt.Errorf("validation failed: %d error(s)", len(errors))
+		return fmt.Errorf("validation failed: %d error(s)", len(validationErrors))
 	}
 
 	combos := cartesianProduct(cfg)
@@ -79,6 +80,9 @@ func runSweep(configPath, format string) error {
 	}
 
 	profileKey := fmt.Sprintf("profiles.%s", cfg.Profile)
+	if backend := viper.GetString(profileKey + ".backend"); backend != "" && backend != "llama-server" {
+		return fmt.Errorf("profile %q does not support llama-server sweep parameters", cfg.Profile)
+	}
 	model := viper.GetString(profileKey + ".model")
 	modelDisplay := filepath.Base(model)
 	if parts := profile.SplitFiles(filepath.Base(model)); parts != nil {
@@ -96,6 +100,9 @@ func runSweep(configPath, format string) error {
 	hostname, _ := os.Hostname()
 
 	port := resolvePort(cfg)
+	if viper.IsSet(profileKey+".port") && viper.GetInt(profileKey+".port") != port {
+		return fmt.Errorf("profile %q has an incompatible pinned port for slot %d", cfg.Profile, cfg.Slot)
+	}
 	slotDisplay := fmt.Sprintf("%d (port %d)", cfg.Slot, port)
 
 	params := []ui.OrderedParam{
@@ -121,179 +128,42 @@ func runSweep(configPath, format string) error {
 		return nil
 	}
 
-	backupPath := profile.ConfigPath() + ".sweep-backup"
-	if err := backupConfig(backupPath); err != nil {
-		return fmt.Errorf("failed to backup config: %w", err)
-	}
-	ui.Ok(fmt.Sprintf("Config backed up to %s", backupPath))
-
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 	var results []SweepResult
-	var interrupted atomic.Bool
-
-	sigCh := make(chan os.Signal, 1)
-	doneCh := make(chan struct{})
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		select {
-		case <-sigCh:
-			interrupted.Store(true)
-		case <-doneCh:
-		}
-	}()
-
+	baseFlags := viper.GetStringSlice(profileKey + ".flags")
 	sweepStart := time.Now()
 	abort := newAbortTracker(2)
-
-	for i, combo := range combos {
-		if interrupted.Load() {
-			break
-		}
-
-		label := comboLabel(combo)
-		comboStart := time.Now()
-
-		var result SweepResult
-		spinErr := ui.WithSpinner(fmt.Sprintf("[%d/%d] %s", i+1, len(combos), label), func() error {
-			if err := applyOverrides(cfg.Profile, combo, backupPath); err != nil {
-				result = SweepResult{
-					Index:      i,
-					Overrides:  flattenCombo(combo),
-					DurationMs: time.Since(comboStart).Milliseconds(),
-					Error:      err.Error(),
-				}
+	sweepErr := profile.TuneProfile(ctx, cfg.Profile, cfg.Slot, func(start func(string, []string) (instances.Instance, error)) error {
+		for i, combo := range combos {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-
-			resolvedFlags := viper.GetStringSlice(fmt.Sprintf("profiles.%s.flags", cfg.Profile))
-
-			ctxSize := viper.GetInt(fmt.Sprintf("profiles.%s.ctx_size", cfg.Profile))
-			if ctxSize <= 0 {
-				ctxSize = viper.GetInt("llama_server.ctx_size")
-			}
-			if ctxSize <= 0 {
-				ctxSize = 131072
-			}
-
-			if err := profile.RunProfileSwitch(cfg.Profile, profile.SwitchOpts{
-				Persistent: true,
-				CtxSize:    ctxSize,
-				Slot:       cfg.Slot,
-				Quiet:      true,
-			}); err != nil {
-				result = SweepResult{
-					Index:         i,
-					Overrides:     flattenCombo(combo),
-					ResolvedFlags: resolvedFlags,
-					DurationMs:    time.Since(comboStart).Milliseconds(),
-					Error:         err.Error(),
+			started := time.Now()
+			result := SweepResult{Index: i, Overrides: flattenCombo(combo), ResolvedFlags: trialFlags(baseFlags, combo)}
+			label := fmt.Sprintf("[%d/%d] %s", i+1, len(combos), comboLabel(combo))
+			err := ui.WithSpinner(label, func() error {
+				trial, err := start(combo.ProfileFields["bin"], result.ResolvedFlags)
+				if err != nil {
+					return err
 				}
-				return err
+				return measureTrial(ctx, trial, cfg.Iterations, &result)
+			})
+			result.DurationMs = time.Since(started).Milliseconds()
+			if err != nil {
+				result.Error = err.Error()
+				ui.Warn(fmt.Sprintf("%s — %v", label, err))
+			} else {
+				ui.Ok(label)
+				abort.recordSuccess()
 			}
-
-			healthTimeout := time.Duration(viper.GetInt("llama_server.health_timeout")) * time.Second
-			if healthTimeout < 120*time.Second {
-				healthTimeout = 120 * time.Second
+			results = append(results, result)
+			if err != nil && abort.recordFailure() {
+				return fmt.Errorf("sweep stopped after two consecutive failures: %w", err)
 			}
-			if !waitForHealthy(port, healthTimeout) {
-				result = SweepResult{
-					Index:         i,
-					Overrides:     flattenCombo(combo),
-					ResolvedFlags: resolvedFlags,
-					DurationMs:    time.Since(comboStart).Milliseconds(),
-					Error:         "server not healthy after timeout",
-				}
-				return fmt.Errorf("server not healthy")
-			}
-
-			warmup := perf.RunSingleBench(port, false)
-			if warmup.Error != "" {
-				// warmup failed but continue
-			}
-
-			ttft, _ := perf.MeasureTTFT(port)
-
-			iterations := cfg.Iterations
-			if iterations <= 0 {
-				iterations = perf.Iterations
-			}
-
-			noThink := perf.RunBenchN(port, false, iterations)
-			think := perf.RunBenchN(port, true, iterations)
-
-			result = SweepResult{
-				Index:         i,
-				Overrides:     flattenCombo(combo),
-				ResolvedFlags: resolvedFlags,
-				TTFT:          ttft.Milliseconds(),
-				Prompt:        noThink.PromptTokPerSec,
-				DurationMs:    time.Since(comboStart).Milliseconds(),
-				NoThink: BenchData{
-					Median: noThink.GenerationTokPerSec,
-					Min:    noThink.GenMin,
-					Max:    noThink.GenMax,
-				},
-				Think: BenchData{
-					Median: think.GenerationTokPerSec,
-					Min:    think.GenMin,
-					Max:    think.GenMax,
-				},
-			}
-			if noThink.Error != "" {
-				result.Error = noThink.Error
-			}
-			if think.Error != "" && result.Error == "" {
-				result.Error = think.Error
-			}
-
-			return nil
-		})
-
-		elapsed := time.Since(comboStart).Seconds()
-		if spinErr != nil {
-			ui.Warn(fmt.Sprintf("[%d/%d] %s — %s (%.0fs)", i+1, len(combos), label, result.Error, elapsed))
-			if abort.recordFailure() {
-				ui.Warn("2 consecutive failures — aborting sweep")
-				break
-			}
-		} else {
-			ui.Ok(fmt.Sprintf("[%d/%d] %s (%.0fs)", i+1, len(combos), label, elapsed))
-			abort.recordSuccess()
 		}
-
-		results = append(results, result)
-	}
-
-	signal.Stop(sigCh)
-	close(doneCh)
-
-	if interrupted.Load() {
-		ui.Warn("Interrupted — restoring config and saving partial results...")
-	}
-
-	err = ui.WithSpinner("Restoring original config...", func() error {
-		if err := restoreConfig(backupPath); err != nil {
-			return err
-		}
-		ctxSize := viper.GetInt(fmt.Sprintf("profiles.%s.ctx_size", cfg.Profile))
-		if ctxSize <= 0 {
-			ctxSize = 131072
-		}
-		if err := profile.RunProfileSwitch(cfg.Profile, profile.SwitchOpts{
-			Persistent: true,
-			CtxSize:    ctxSize,
-			Slot:       cfg.Slot,
-			Quiet:      true,
-		}); err != nil {
-			return err
-		}
-		os.Remove(backupPath)
 		return nil
 	})
-	if err != nil {
-		ui.Warn(fmt.Sprintf("Failed to restore: %v — backup at %s", err, backupPath))
-	} else {
-		ui.Ok("Original config restored")
-	}
 
 	printSweepResults(results, cfg)
 
@@ -304,7 +174,7 @@ func runSweep(configPath, format string) error {
 		Timestamp:     sweepStart.Format(time.RFC3339),
 		TotalDuration: time.Since(sweepStart).Milliseconds(),
 		Results:       results,
-		Complete:      !interrupted.Load(),
+		Complete:      sweepErr == nil && len(results) == len(combos),
 	}
 	reportPath, err := saveSweepReport(report, format, sweepStart)
 	if err != nil {
@@ -313,6 +183,30 @@ func runSweep(configPath, format string) error {
 		ui.Ok(fmt.Sprintf("Report saved to %s", reportPath))
 	}
 
+	return errors.Join(sweepErr, err)
+}
+
+func measureTrial(ctx context.Context, trial instances.Instance, iterations int, result *SweepResult) error {
+	endpoint, err := trial.ReadyEndpoint()
+	if err != nil {
+		return err
+	}
+	_ = perf.MeasureOnce(ctx, endpoint, false) // Preserve the sweep's best-effort warmup.
+	result.TTFT = perf.MeasureTTFTAt(ctx, endpoint).Milliseconds()
+	if iterations <= 0 {
+		iterations = perf.Iterations
+	}
+	noThink := perf.Measure(ctx, endpoint, false, iterations)
+	think := perf.Measure(ctx, endpoint, true, iterations)
+	result.Prompt = noThink.PromptTokPerSec
+	result.NoThink = BenchData{Median: noThink.GenerationTokPerSec, Min: noThink.GenMin, Max: noThink.GenMax}
+	result.Think = BenchData{Median: think.GenerationTokPerSec, Min: think.GenMin, Max: think.GenMax}
+	if noThink.Error != "" {
+		return errors.New(noThink.Error)
+	}
+	if think.Error != "" {
+		return errors.New(think.Error)
+	}
 	return nil
 }
 
@@ -393,40 +287,10 @@ func cartesianProduct(cfg SweepConfig) []Combination {
 	return combos
 }
 
-func applyOverrides(profileName string, combo Combination, backupPath string) error {
-	if err := restoreConfig(backupPath); err != nil {
-		return fmt.Errorf("restore before apply: %w", err)
-	}
-
-	doc, err := profile.ReadConfigDoc()
-	if err != nil {
-		return err
-	}
-
-	root := doc.Content[0]
-	profilesNode := profile.FindMappingKey(root, "profiles")
-	if profilesNode == nil {
-		return fmt.Errorf("profiles section not found")
-	}
-	profileNode := profile.FindMappingKey(profilesNode, profileName)
-	if profileNode == nil {
-		return fmt.Errorf("profile %q not found", profileName)
-	}
-
-	for key, val := range combo.ProfileFields {
-		setMappingValue(profileNode, key, val)
-	}
-
-	flagsNode := profile.FindMappingKey(profileNode, "flags")
-	if flagsNode == nil {
-		flagsNode = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-		profileNode.Content = append(profileNode.Content,
-			&yaml.Node{Kind: yaml.ScalarNode, Value: "flags"},
-			flagsNode,
-		)
-	}
-
-	for param, val := range combo.Parameters {
+func trialFlags(base []string, combo Combination) []string {
+	flagsNode := flowSequence(base)
+	for _, param := range sortedKeys(combo.Parameters) {
+		val := combo.Parameters[param]
 		if targets, ok := paramAliases[param]; ok {
 			for _, t := range targets {
 				derived := val
@@ -442,34 +306,24 @@ func applyOverrides(profileName string, combo Combination, backupPath string) er
 		}
 	}
 
-	for toggle, val := range combo.Toggles {
-		applyToggle(flagsNode, toggle, val)
+	for _, toggle := range sortedKeys(combo.Toggles) {
+		applyToggle(flagsNode, toggle, combo.Toggles[toggle])
 	}
-
-	if err := profile.WriteConfigDoc(doc); err != nil {
-		return err
+	flags := make([]string, 0, len(flagsNode.Content))
+	for _, node := range flagsNode.Content {
+		flags = append(flags, node.Value)
 	}
-	viper.SetConfigFile(profile.ConfigPath())
-	return viper.ReadInConfig()
-}
-
-func setMappingValue(mapping *yaml.Node, key, value string) {
-	for i := 0; i+1 < len(mapping.Content); i += 2 {
-		if mapping.Content[i].Value == key {
-			mapping.Content[i+1].Value = value
-			return
-		}
-	}
-	mapping.Content = append(mapping.Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Value: key},
-		&yaml.Node{Kind: yaml.ScalarNode, Value: value},
-	)
+	return flags
 }
 
 func setFlagValue(flagsSeq *yaml.Node, flag, value string) {
-	for i := 0; i < len(flagsSeq.Content)-1; i++ {
-		if flagsSeq.Content[i].Value == flag {
+	for i := len(flagsSeq.Content) - 1; i >= 0; i-- {
+		if flagsSeq.Content[i].Value == flag && i+1 < len(flagsSeq.Content) && isFlagValue(flagsSeq.Content[i+1].Value) {
 			flagsSeq.Content[i+1].Value = value
+			return
+		}
+		if strings.HasPrefix(flagsSeq.Content[i].Value, flag+"=") {
+			flagsSeq.Content[i].Value = flag + "=" + value
 			return
 		}
 	}
@@ -507,9 +361,12 @@ func removeFlag(flagsSeq *yaml.Node, flag string) {
 			continue
 		}
 		if node.Value == flag {
-			if i+1 < len(flagsSeq.Content) && !strings.HasPrefix(flagsSeq.Content[i+1].Value, "--") {
+			if i+1 < len(flagsSeq.Content) && isFlagValue(flagsSeq.Content[i+1].Value) {
 				skip = true
 			}
+			continue
+		}
+		if strings.HasPrefix(node.Value, flag+"=") {
 			continue
 		}
 		filtered = append(filtered, node)
@@ -517,38 +374,16 @@ func removeFlag(flagsSeq *yaml.Node, flag string) {
 	flagsSeq.Content = filtered
 }
 
-func backupConfig(backupPath string) error {
-	src := profile.ConfigPath()
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
+func isFlagValue(arg string) bool {
+	if !strings.HasPrefix(arg, "-") {
+		return true
 	}
-	return os.WriteFile(backupPath, data, 0644)
-}
-
-func restoreConfig(backupPath string) error {
-	data, err := os.ReadFile(backupPath)
-	if err != nil {
-		return err
-	}
-	dst := profile.ConfigPath()
-	if err := os.WriteFile(dst, data, 0644); err != nil {
-		return err
-	}
-	viper.SetConfigFile(dst)
-	return viper.ReadInConfig()
+	_, err := strconv.ParseFloat(arg, 64)
+	return err == nil
 }
 
 func resolvePort(cfg SweepConfig) int {
-	profileKey := fmt.Sprintf("profiles.%s", cfg.Profile)
-	if p := viper.GetInt(profileKey + ".port"); p > 0 {
-		return p
-	}
-	return llamaserver.SlotPort(cfg.Slot)
-}
-
-func waitForHealthy(port int, timeout time.Duration) bool {
-	return llamaserver.WaitForHealthOnPort(port, timeout) == nil
+	return config.SlotPort(cfg.Slot)
 }
 
 func comboLabel(combo Combination) string {
@@ -649,7 +484,7 @@ func collectOverrideKeys(results []SweepResult) []string {
 	return keys
 }
 
-func sortedKeys(m map[string][]string) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
