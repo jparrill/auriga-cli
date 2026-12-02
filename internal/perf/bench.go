@@ -84,11 +84,22 @@ func RunBench(port int, thinking bool) BenchResult {
 }
 
 func RunBenchN(port int, thinking bool, iterations int) BenchResult {
+	endpoint, err := endpointForPort(port)
+	if err != nil {
+		return BenchResult{Error: err.Error()}
+	}
+	return Measure(context.Background(), endpoint, thinking, iterations)
+}
+
+func Measure(ctx context.Context, endpoint inference.Endpoint, thinking bool, iterations int) BenchResult {
+	if iterations < 1 {
+		return BenchResult{Error: "measurement iterations must be positive"}
+	}
 	var genSamples, promptSamples []float64
 	var last BenchResult
 
 	for i := 0; i < iterations; i++ {
-		r := RunSingleBench(port, thinking)
+		r := MeasureOnce(ctx, endpoint, thinking)
 		if r.Error != "" {
 			return r
 		}
@@ -111,17 +122,31 @@ func RunBenchN(port int, thinking bool, iterations int) BenchResult {
 }
 
 func RunSingleBench(port int, thinking bool) BenchResult {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	endpoint, err := endpointForPort(port)
+	if err != nil {
+		return BenchResult{Error: err.Error()}
+	}
+	return MeasureOnce(context.Background(), endpoint, thinking)
+}
+
+func endpointForPort(port int) (inference.Endpoint, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	endpoint, err := inference.ForPort(port)
 	if err != nil {
-		return BenchResult{Error: err.Error()}
+		return endpoint, err
 	}
 	model, err := endpoint.RunningModel(ctx)
 	if err != nil {
-		return BenchResult{Error: err.Error()}
+		return endpoint, err
 	}
 	endpoint.Model = model
+	return endpoint, nil
+}
+
+func MeasureOnce(parent context.Context, endpoint inference.Endpoint, thinking bool) BenchResult {
+	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
+	defer cancel()
 	start := time.Now()
 	resp, err := endpoint.Request(ctx, http.MethodPost, "/v1/chat/completions", endpoint.ChatPayload(Prompt, MaxTokens, 0.3, thinking))
 	if err != nil {
@@ -141,6 +166,9 @@ func RunSingleBench(port int, thinking bool) BenchResult {
 	}
 	if len(cr.Choices) == 0 {
 		return BenchResult{Error: "inference returned no choices"}
+	}
+	if cr.Model != "" && cr.Model != endpoint.Model {
+		return BenchResult{Error: "served model changed during measurement"}
 	}
 
 	if cr.Timings.PredictedPerSec > 0 {
@@ -169,23 +197,22 @@ func RunSingleBench(port int, thinking bool) BenchResult {
 }
 
 func MeasureTTFT(port int) (time.Duration, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	endpoint, err := endpointForPort(port)
+	if err != nil {
+		return 0, ""
+	}
+	return MeasureTTFTAt(context.Background(), endpoint), endpoint.Model
+}
+
+func MeasureTTFTAt(parent context.Context, endpoint inference.Endpoint) time.Duration {
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
 	defer cancel()
-	endpoint, err := inference.ForPort(port)
-	if err != nil {
-		return 0, ""
-	}
-	model, err := endpoint.RunningModel(ctx)
-	if err != nil {
-		return 0, ""
-	}
-	endpoint.Model = model
 	payload := endpoint.ChatPayload("Reply hello.", 128, 0, false)
 	payload["stream"] = true
 	start := time.Now()
 	resp, err := endpoint.Request(ctx, http.MethodPost, "/v1/chat/completions", payload)
 	if err != nil {
-		return 0, ""
+		return 0
 	}
 	defer resp.Body.Close()
 
@@ -196,6 +223,7 @@ func MeasureTTFT(port int) (time.Duration, string) {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "data:") {
 			var chunk struct {
+				Model   string `json:"model"`
 				Choices []struct {
 					Delta struct {
 						Content string `json:"content"`
@@ -203,6 +231,9 @@ func MeasureTTFT(port int) (time.Duration, string) {
 				} `json:"choices"`
 			}
 			if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &chunk) == nil {
+				if chunk.Model != "" && chunk.Model != endpoint.Model {
+					return 0
+				}
 				for _, choice := range chunk.Choices {
 					if choice.Delta.Content != "" {
 						ttft = time.Since(start)
@@ -216,7 +247,7 @@ func MeasureTTFT(port int) (time.Duration, string) {
 		}
 	}
 
-	return ttft, model
+	return ttft
 }
 
 func Median(sorted []float64) float64 {

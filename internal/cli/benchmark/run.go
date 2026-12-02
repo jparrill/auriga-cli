@@ -1,6 +1,7 @@
 package benchmark
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -8,8 +9,7 @@ import (
 	bench "github.com/jparrill/auriga-cli/internal/benchmark"
 	_ "github.com/jparrill/auriga-cli/internal/benchmark/formats" // register formats
 	"github.com/jparrill/auriga-cli/internal/config"
-	"github.com/jparrill/auriga-cli/internal/inference"
-	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -43,7 +43,7 @@ Examples:
   auriga benchmark run --slot 1 --suite humaneval --resume latest  # Resume interrupted run
   auriga benchmark run --profile edge0-120b-strata --suite gsm8k`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBenchmarkRun(opts)
+			return runBenchmarkRun(cmd.Context(), opts)
 		},
 	}
 
@@ -60,25 +60,35 @@ Examples:
 	return cmd
 }
 
-func runBenchmarkRun(opts *runOpts) error {
+func runBenchmarkRun(ctx context.Context, opts *runOpts) error {
 	if opts.Profile == "" && opts.Slot != 1 && opts.Slot != 2 {
 		return fmt.Errorf("--slot must be 1 or 2, got %d", opts.Slot)
 	}
 
-	port := llamaserver.SlotPort(opts.Slot)
-	profileName := llamaserver.ProfileForPort(port)
+	inventory := instances.Observe(ctx)
+	var instance instances.Instance
+	var err error
 	if opts.Profile != "" {
 		if len(viper.GetStringMap("profiles."+opts.Profile)) == 0 {
 			return fmt.Errorf("profile %q not found", opts.Profile)
 		}
-		profileName = opts.Profile
-		port = llamaserver.ProfilePort(profileName)
+		instance, err = inventory.ForProfile(opts.Profile)
+	} else {
+		instance, err = inventory.ForSlot(opts.Slot)
 	}
-	endpoint, err := inference.ForProfile(profileName, port)
+	if err != nil {
+		return err
+	}
+	endpoint, err := instance.ReadyEndpoint()
 	if err != nil {
 		return err
 	}
 	host := endpoint.URL
+	profileName := instance.Profile
+	slotLabel := fmt.Sprintf("- (port %d)", instance.Port)
+	if slot := inventory.Slot(instance.Port); slot > 0 {
+		slotLabel = fmt.Sprintf("%d (port %d)", slot, instance.Port)
+	}
 
 	resultsDir := config.ExpandHome(viper.GetString("benchmark.results_dir"))
 	maxRetries := viper.GetInt("benchmark.max_retries")
@@ -114,8 +124,8 @@ func runBenchmarkRun(opts *runOpts) error {
 
 	params := []ui.OrderedParam{
 		{Key: "Run", Value: runLabel},
-		{Key: "Profile", Value: profileName},
-		{Key: "Slot", Value: fmt.Sprintf("%d (port %d)", opts.Slot, port)},
+		{Key: "Profile", Value: ui.ValueOrDash(profileName)},
+		{Key: "Slot", Value: slotLabel},
 		{Key: "Suite", Value: suiteName},
 		{Key: "Host", Value: host},
 		{Key: "Timeout", Value: fmt.Sprintf("%ds", genTimeout)},
@@ -130,6 +140,7 @@ func runBenchmarkRun(opts *runOpts) error {
 	}
 
 	cfg := bench.RunConfig{
+		Context:     ctx,
 		MaxRetries:  maxRetries,
 		MaxTokens:   maxTokens,
 		GenTimeout:  time.Duration(genTimeout) * time.Second,

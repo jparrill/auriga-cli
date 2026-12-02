@@ -1,26 +1,17 @@
 package benchmark
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 
+	bench "github.com/jparrill/auriga-cli/internal/benchmark"
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
-
-type summaryResult struct {
-	Model    string  `json:"model"`
-	Suite    string  `json:"suite"`
-	Success  bool    `json:"success"`
-	Duration int     `json:"total_duration_seconds"`
-	GenTokPS float64 `json:"gen_tok_per_sec,omitempty"`
-	TTFT     float64 `json:"ttft_ms,omitempty"`
-}
 
 func newBenchmarkListCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -65,14 +56,8 @@ func runBenchmarkList() error {
 
 		runDir := filepath.Join(resultsDir, e.Name())
 
-		summaryPath := filepath.Join(runDir, "summary.json")
-		data, err := os.ReadFile(summaryPath)
-		if err != nil {
-			continue
-		}
-
-		var results []summaryResult
-		if json.Unmarshal(data, &results) != nil || len(results) == 0 {
+		results, err := bench.LoadSummary(runDir)
+		if err != nil || len(results) == 0 {
 			continue
 		}
 

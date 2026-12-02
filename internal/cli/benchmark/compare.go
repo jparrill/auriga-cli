@@ -1,9 +1,7 @@
 package benchmark
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -55,11 +53,11 @@ func runBenchmarkCompare(runA, runB string) error {
 		return fmt.Errorf("run %q not found in %s", runB, resultsDir)
 	}
 
-	resultsA, err := loadSummary(dirA)
+	resultsA, err := bench.LoadSummary(dirA)
 	if err != nil {
 		return fmt.Errorf("cannot load run A (%s): %w", runA, err)
 	}
-	resultsB, err := loadSummary(dirB)
+	resultsB, err := bench.LoadSummary(dirB)
 	if err != nil {
 		return fmt.Errorf("cannot load run B (%s): %w", runB, err)
 	}
@@ -67,18 +65,6 @@ func runBenchmarkCompare(runA, runB string) error {
 	rows := buildComparison(resultsA, resultsB)
 	printComparison(rows, filepath.Base(dirA), filepath.Base(dirB))
 	return nil
-}
-
-func loadSummary(runDir string) ([]bench.Result, error) {
-	data, err := os.ReadFile(filepath.Join(runDir, "summary.json"))
-	if err != nil {
-		return nil, err
-	}
-	var results []bench.Result
-	if err := json.Unmarshal(data, &results); err != nil {
-		return nil, err
-	}
-	return results, nil
 }
 
 func resultKey(r bench.Result) string {

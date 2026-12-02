@@ -290,7 +290,7 @@ func TestLoadSummary(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			tt.setup(dir)
-			loaded, err := loadSummary(dir)
+			loaded, err := bench.LoadSummary(dir)
 			if tt.wantErr {
 				if err == nil {
 					t.Error("expected error, got nil")

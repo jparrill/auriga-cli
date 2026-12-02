@@ -1,7 +1,6 @@
 package benchmark
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,15 +40,9 @@ func runBenchmarkShow(run string) error {
 		return fmt.Errorf("run %q not found in %s", run, resultsDir)
 	}
 
-	summaryPath := filepath.Join(runDir, "summary.json")
-	data, err := os.ReadFile(summaryPath)
+	results, err := bench.LoadSummary(runDir)
 	if err != nil {
-		return fmt.Errorf("no summary.json in %s: %w", runDir, err)
-	}
-
-	var results []bench.Result
-	if err := json.Unmarshal(data, &results); err != nil {
-		return fmt.Errorf("invalid summary.json: %w", err)
+		return fmt.Errorf("cannot load results in %s: %w", runDir, err)
 	}
 
 	if len(results) == 0 {

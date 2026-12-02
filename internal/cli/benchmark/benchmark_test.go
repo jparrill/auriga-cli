@@ -48,7 +48,7 @@ func TestRunBenchmarkRun_SlotValidation(t *testing.T) {
 			opts := &runOpts{
 				Slot: tt.slot,
 			}
-			err := runBenchmarkRun(opts)
+			err := runBenchmarkRun(t.Context(), opts)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("expected error for invalid slot")

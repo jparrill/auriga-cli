@@ -16,11 +16,11 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/benchmark/formats"
 	"github.com/jparrill/auriga-cli/internal/inference"
-	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/ui"
 )
 
 type RunConfig struct {
+	Context     context.Context
 	Endpoint    *inference.Endpoint
 	MaxRetries  int
 	MaxTokens   int
@@ -59,15 +59,20 @@ type Result struct {
 }
 
 func RunAll(cfg RunConfig) ([]Result, error) {
+	if cfg.Context == nil {
+		cfg.Context = context.Background()
+	}
 	if cfg.Endpoint == nil {
 		cfg.Endpoint = &inference.Endpoint{URL: cfg.Host, Backend: "llama-server"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := cfg.Endpoint.Ready(ctx); err != nil {
+	ctx, cancel := context.WithTimeout(cfg.Context, 10*time.Second)
+	err := cfg.Endpoint.Ready(ctx)
+	if err != nil {
+		cancel()
 		return nil, err
 	}
 	rawModel, err := cfg.Endpoint.RunningModel(ctx)
+	cancel()
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +88,10 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 
 	ui.Info("Warmup request...")
 	warmupStart := time.Now()
-	if _, err := llamaserver.GenerateAt(*cfg.Endpoint, "Reply with OK.", 8, 0, 60*time.Second); err != nil {
+	warmupCtx, finishWarmup := context.WithTimeout(cfg.Context, 60*time.Second)
+	_, err = cfg.Endpoint.Generate(warmupCtx, "Reply with OK.", 8, 0)
+	finishWarmup()
+	if err != nil {
 		return nil, fmt.Errorf("warmup failed on %s (%.1fs): %w", cfg.Endpoint.URL, time.Since(warmupStart).Seconds(), err)
 	}
 	ui.Ok(fmt.Sprintf("Warmup done (%.1fs)", time.Since(warmupStart).Seconds()))
@@ -157,15 +165,17 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 		return nil, fmt.Errorf("cannot create run dir: %w", err)
 	}
 
-	latestLink := filepath.Join(cfg.ResultsDir, "latest")
-	os.Remove(latestLink)
-	os.Symlink(runDirName, latestLink)
-
 	completed := loadCompletedResults(runDir)
 	for _, result := range completed {
 		if result.Model != model || (result.Backend != "" && result.Backend != cfg.Endpoint.Backend) {
 			return nil, fmt.Errorf("cannot resume results from a different model/backend")
 		}
+		if result.Suite != "" && result.Suite != fmtSuite.Name {
+			return nil, fmt.Errorf("cannot resume results from a different suite")
+		}
+	}
+	if err := updateLatest(cfg.ResultsDir, runDirName); err != nil {
+		return nil, err
 	}
 	skipped := 0
 	if len(completed) > 0 {
@@ -192,6 +202,9 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 	failCount := 0
 
 	for i, problem := range problems {
+		if err := cfg.Context.Err(); err != nil {
+			return results, err
+		}
 		if prev, ok := completed[problem.TaskID]; ok {
 			skip := prev.Success || !cfg.RetryFailed
 			if skip {
@@ -243,9 +256,9 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 		ui.ErrorStyle.Render(fmt.Sprintf("Fail: %d", failCount)),
 		ui.AccentStyle.Render(fmt.Sprintf("Rate: %.1f%%", rate)))
 
-	summaryPath := filepath.Join(runDir, "summary.json")
-	data, _ := json.MarshalIndent(results, "", "  ")
-	os.WriteFile(summaryPath, data, 0644)
+	if err := saveSummary(runDir, results); err != nil {
+		return nil, err
+	}
 
 	return results, nil
 }
@@ -302,7 +315,9 @@ func runSingle(model string, problem formats.Problem, suite formats.Suite, forma
 		if endpoint == nil {
 			endpoint = &inference.Endpoint{URL: cfg.Host, Model: model, Backend: "llama-server"}
 		}
-		stats, genErr := llamaserver.GenerateAt(*endpoint, currentPrompt, cfg.MaxTokens, cfg.Temperature, cfg.GenTimeout)
+		ctx, cancel := context.WithTimeout(cfg.Context, cfg.GenTimeout)
+		stats, genErr := endpoint.Generate(ctx, currentPrompt, cfg.MaxTokens, cfg.Temperature)
+		cancel()
 		duration := int(time.Since(start).Seconds())
 		totalDuration += duration
 
@@ -455,15 +470,11 @@ func median(vals []float64) float64 {
 func loadCompletedResults(runDir string) map[string]Result {
 	completed := make(map[string]Result)
 
-	summaryPath := filepath.Join(runDir, "summary.json")
-	if data, err := os.ReadFile(summaryPath); err == nil {
-		var results []Result
-		if json.Unmarshal(data, &results) == nil {
-			for _, r := range results {
-				completed[r.TaskID] = r
-			}
-			return completed
+	if results, err := LoadSummary(runDir); err == nil {
+		for _, r := range results {
+			completed[r.TaskID] = r
 		}
+		return completed
 	}
 
 	problemsDir := filepath.Join(runDir, "problems")
