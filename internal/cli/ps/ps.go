@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,7 +186,14 @@ func checkStrata() []processInfo {
 		}
 		if runtimeErr == nil {
 			p.SpecType = r.Spec()
-			p.Extra = fmt.Sprintf("ctx:%d vision:%t", r.Context, r.Vision())
+			rawArgs, _ := r.Config["args"].([]any)
+			args := make([]string, len(rawArgs))
+			for i, arg := range rawArgs {
+				args[i], _ = arg.(string)
+			}
+			line := strings.Join(args, " ")
+			p.Extra = inferenceDetails(strconv.Itoa(r.Context), extractFlag(line, "--kv"),
+				strconv.FormatBool(r.Vision()), p.SpecType, extractFlag(line, "--mtp"))
 		}
 		procs = append(procs, p)
 	}
@@ -248,13 +256,13 @@ func checkVLLMNative() []processInfo {
 			Extra:     "-",
 		}
 		// Prefer the context actually running over the profile's configured one.
-		if ctxLen := extractFlag(line, "--max-model-len"); ctxLen != "" {
-			p.Extra = "ctx:" + ctxLen
-		} else if profile != "-" {
+		ctxLen := extractFlag(line, "--max-model-len")
+		if ctxLen == "" && profile != "-" {
 			if cs := viper.GetInt(fmt.Sprintf("profiles.%s.ctx_size", profile)); cs > 0 {
-				p.Extra = fmt.Sprintf("ctx:%d", cs)
+				ctxLen = strconv.Itoa(cs)
 			}
 		}
+		p.Extra = inferenceDetails(ctxLen, extractFlag(line, "--kv-cache-dtype"), "", "", "")
 		procs = append(procs, p)
 	}
 	return procs
@@ -409,29 +417,17 @@ func checkLlamaServers() []processInfo {
 
 			p.Managed = detectManagement(p.Port)
 
-			var details []string
 			mmproj := extractFlag(args, "--mmproj")
-			if mmproj != "" {
-				details = append(details, "vision")
-			}
 			ctxSize := extractFlag(args, "--ctx-size")
-			if ctxSize != "" {
-				details = append(details, "ctx:"+ctxSize)
-			}
 			cacheK := extractFlag(args, "--cache-type-k")
-			if cacheK != "" {
-				details = append(details, "kv:"+cacheK)
-			}
-			if len(details) > 0 {
-				p.Extra = strings.Join(details, " ")
-			}
-
 			specType := extractFlag(args, "--spec-type")
+			drafter := extractFlag(args, "--model-draft")
 			if label := llamaserver.SpecLabel(specType); label != "" {
 				p.SpecType = label
-			} else if extractFlag(args, "--model-draft") != "" {
-				p.SpecType = "dflash"
+			} else if drafter != "" {
+				p.SpecType = "draft"
 			}
+			p.Extra = inferenceDetails(ctxSize, cacheK, strconv.FormatBool(mmproj != ""), p.SpecType, drafter)
 
 			if port != "" {
 				p.Health = checkHealth(port)
@@ -493,15 +489,13 @@ func checkVLLMContainers() []processInfo {
 			Extra:     "-",
 		}
 
-		var details []string
+		ctxSize := ""
 		if profile != "-" {
 			if cs := viper.GetInt(fmt.Sprintf("profiles.%s.ctx_size", profile)); cs > 0 {
-				details = append(details, fmt.Sprintf("ctx:%d", cs))
+				ctxSize = strconv.Itoa(cs)
 			}
 		}
-		if len(details) > 0 {
-			p.Extra = strings.Join(details, " ")
-		}
+		p.Extra = inferenceDetails(ctxSize, "", "", "", "")
 
 		procs = append(procs, p)
 	}
@@ -571,11 +565,30 @@ func checkHealth(port string) string {
 	return fmt.Sprintf("http-%d", resp.StatusCode)
 }
 
+// Keep both status tables consistent, without treating unknown settings as disabled.
+func inferenceDetails(ctxSize, kv, vision, spec, drafter string) string {
+	if drafter != "" {
+		drafter = filepath.Base(drafter)
+	}
+	values := []string{ctxSize, kv, vision, spec, drafter}
+	keys := []string{"ctx", "kv", "vision", "spec", "draft"}
+	for i, value := range values {
+		if value == "" {
+			value = "-"
+		}
+		values[i] = keys[i] + ":" + value
+	}
+	return strings.Join(values, " ")
+}
+
 func extractFlag(args, flag string) string {
 	fields := strings.Fields(args)
 	for i, f := range fields {
 		if f == flag && i+1 < len(fields) {
 			return fields[i+1]
+		}
+		if value, ok := strings.CutPrefix(f, flag+"="); ok {
+			return value
 		}
 	}
 	return ""

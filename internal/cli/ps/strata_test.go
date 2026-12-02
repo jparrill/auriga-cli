@@ -1,6 +1,7 @@
 package ps
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/jparrill/auriga-cli/internal/strata"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/viper"
 )
@@ -19,10 +21,12 @@ func TestStrataDiscovery(t *testing.T) {
 		name        string
 		defaultPort bool
 		llama       bool
+		managed     bool
 	}{
 		{name: "When two Strata packs share a private port, it should show only the authenticated live identity"},
 		{name: "When Strata uses its type-derived slot, it should discover the authenticated live identity", defaultPort: true},
 		{name: "When llama-server occupies a shared slot, it should not report it as Strata", llama: true},
+		{name: "When managed Strata runs MTP and vision, it should use the same detail order and format as llama-server", managed: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -73,6 +77,24 @@ func TestStrataDiscovery(t *testing.T) {
 					viper.Set("profiles."+name+".type", "moe")
 				}
 			}
+			if tt.managed {
+				home := os.Getenv("HOME")
+				t.Setenv("PATH", home)
+				g.Expect(os.WriteFile(filepath.Join(home, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0700)).To(Succeed())
+				state := filepath.Join(home, ".local", "state", "auriga", "strata")
+				g.Expect(os.MkdirAll(state, 0700)).To(Succeed())
+				g.Expect(os.WriteFile(filepath.Join(state, portString+".profile"), []byte("live"), 0600)).To(Succeed())
+				saved, err := json.Marshal(strata.Runtime{
+					Name: "live", Host: host, Port: port, Context: 131072,
+					Config: map[string]any{
+						"model_name": "live-model", "api_key": "private",
+						"args":   []string{"--kv", "q4_0", "--spec", "4"},
+						"vision": map[string]any{},
+					},
+				})
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(os.WriteFile(filepath.Join(state, portString+"-live.runtime.json"), saved, 0600)).To(Succeed())
+			}
 			procs := checkStrata()
 			if tt.llama {
 				g.Expect(procs).To(BeEmpty())
@@ -83,6 +105,10 @@ func TestStrataDiscovery(t *testing.T) {
 			g.Expect(procs[0].Model).To(Equal("live-model"))
 			g.Expect(procs[0].Health).To(Equal("healthy"))
 			g.Expect(procs[0].Component).To(Equal("strata"))
+			if tt.managed {
+				g.Expect(procs[0].SpecType).To(Equal("mtp"))
+				g.Expect(procs[0].Extra).To(Equal("ctx:131072 kv:q4_0 vision:true spec:mtp draft:-"))
+			}
 		})
 	}
 }

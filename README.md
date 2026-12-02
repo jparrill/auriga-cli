@@ -239,6 +239,13 @@ auriga profile setup muse-glimmer --repo meta-models/Muse-Glimmer-30B-GGUF --vis
 - `dflash` — DFlash drafter configured
 - `-` — no speculative decoding
 
+For running instances, `ps` reads llama-server's process flags rather than configured
+adapters: `draft-dspark` appears as `dspark`, `draft-dflash` as `dflash`, and an
+untyped external drafter as `draft`. Both status tables use the same `DETAILS`
+order: `ctx:<tokens> kv:<type> vision:<true|false> spec:<type> draft:<filename>`.
+Unavailable values appear as `-`; the draft filename identifies the running
+external adapter, including external MTP drafters.
+
 MTP + vision (mmproj) works on llama-server b9601+: text turns get MTP acceleration, vision turns auto-fallback.
 
 ## Profile Cleanup
