@@ -377,17 +377,19 @@ func atomicWrite(path string, data []byte) error {
 }
 
 func output(ctx context.Context, binary string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, binary, args...)
+	operation := args[0]
 	if binary == "podman" {
-		cmd.Env = append(os.Environ(), "CONTAINER_HOST=", "CONTAINER_CONNECTION=")
+		// Even an empty CONTAINER_HOST selects the remote client in Podman.
+		args = append([]string{"--remote=false"}, args...)
 	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	raw, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	if err != nil {
 		// stderr and argv can contain workload credentials.
-		return "", fmt.Errorf("%s %s: %w", binary, args[0], err)
+		return "", fmt.Errorf("%s %s: %w", binary, operation, err)
 	}
 	return strings.TrimSpace(string(raw)), nil
 }

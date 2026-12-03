@@ -34,6 +34,8 @@ func TestStageImagePolicy(t *testing.T) {
 			}
 			original, updated := strings.Repeat("a", 64), strings.Repeat("b", 64)
 			fixture := `#!/bin/sh
+test "$1" = --remote=false || exit 16
+shift
 case "$1 $2" in
   'image exists') test "$PODMAN_TEST_CACHED" = yes ;;
   'pull localhost/test:qualified')
@@ -78,6 +80,8 @@ func TestQuadletLifecycle(t *testing.T) {
 		}
 		prepared, persisted := r.units(true), r.units(false)
 		g.Expect(persisted).To(HaveLen(3))
+		g.Expect(persisted[0].content).To(ContainSubstring("GlobalArgs=--remote=false"))
+		g.Expect(persisted[1].content).To(ContainSubstring("GlobalArgs=--remote=false"))
 		g.Expect(persisted[1].content).To(ContainSubstring("PodmanArgs=--ipc=host"))
 		g.Expect(persisted[1].content).NotTo(ContainSubstring("PublishPort"))
 		g.Expect(persisted[2].content).To(ContainSubstring("PublishPort=127.0.0.1:18090:8731/tcp"))

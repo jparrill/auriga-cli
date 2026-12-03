@@ -32,7 +32,7 @@ type unitFile struct {
 func (r record) units(exact bool) []unitFile {
 	files := make([]unitFile, 0, len(r.Images)+1)
 	if len(r.Images) > 1 {
-		body := fmt.Sprintf("[Unit]\nPartOf=%s\n\n[Network]\nNetworkName=%s\nLabel=%s=%s\n",
+		body := fmt.Sprintf("[Unit]\nPartOf=%s\n\n[Network]\nGlobalArgs=--remote=false\nNetworkName=%s\nLabel=%s=%s\n",
 			r.endpointUnit(), r.network(), launchLabel, r.ID)
 		files = append(files, unitFile{r.network() + ".network", r.network() + "-network.service", body})
 	}
@@ -50,7 +50,7 @@ func (r record) units(exact bool) []unitFile {
 		if i > 0 {
 			fmt.Fprintf(&b, "Requires=%s.service\nAfter=%s.service\n", r.name(i-1), r.name(i-1))
 		}
-		b.WriteString("\n[Service]\nTimeoutStartSec=180\n\n[Container]\n")
+		b.WriteString("\n[Service]\nTimeoutStartSec=180\n\n[Container]\nGlobalArgs=--remote=false\n")
 		image, policy := m.Image, r.Spec.Policy
 		if exact {
 			image, policy = strings.TrimPrefix(r.Images[i], "sha256:"), "never"

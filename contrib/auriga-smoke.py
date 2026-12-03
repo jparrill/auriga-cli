@@ -262,8 +262,10 @@ class Smoke:
 
     def require_empty_slot(self):
         with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 listener.bind(("0.0.0.0", self.port))
+                listener.listen()
             except OSError as error:
                 raise RuntimeError("slot 1 is neither a healthy baseline nor free") from error
 
