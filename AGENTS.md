@@ -1,235 +1,175 @@
 # auriga-cli
 
-Go CLI for managing LLM models, profiles, benchmarks, and parameter sweeps on a local AMD AI server.
+Go CLI for managing local inference, models, benchmarks, and parameter sweeps.
+`CLAUDE.md` points to this file; update the shared instructions here.
 
-For server-side documentation (directory layout, service management, adding models, updating binaries), see [docs/server.md](docs/server.md).
+## Development
 
-## Build & Test
+1. Trace the public Cobra entry point and identify the owning domain below. Put
+   orchestration in the shared use case, backend mechanics in its adapter, and
+   text, tables, confirmation and exit handling at the CLI boundary.
+2. Keep configured profiles, observed instances, and operation targets distinct.
+   Extend the relevant typed contract or adapter registry when adding a backend.
+   Reuse existing provider transports and helpers. New core code must not import
+   Cobra or depend on a sibling CLI command. Decode new settings at the boundary;
+   do not introduce new global Viper dependencies into core or provider contracts.
+3. Keep changes reviewable and compatible with existing flags, YAML, units,
+   PID/marker files and reports. Test behavior through normal entry points.
+   Use table-driven Go tests named `When X, it should Y`; use offline fixtures
+   for processes/files/HTTP and cover refusal, rollback, and legacy data where
+   the change touches those paths.
+4. Run `make test-all vet build` for Go changes, focused `go test -race` for
+   stateful or concurrent paths, and changed-code lint. Use `make cross-linux`
+   for Linux compatibility. Check the [Smoke tests](docs/smoke-tests.md) when
+   command behavior, flags, deployment, or live inference changes.
 
-```bash
-make build          # Build for current platform
-make install        # Build + install binary, config, prompts, suites
-make test           # Run tests (short)
-make test-all       # Run all tests including integration
-make lint           # Run golangci-lint
-make vet            # Run go vet
-make fmt            # Format code (gofmt + goimports)
-make all            # fmt + vet + lint + test + build
-make deploy-remote  # Cross-compile to Linux and rsync to auriga via SSH
-```
+### Build, install, and smoke
 
-**Deploy convention**: never cross-compile and copy manually. Commit + push, then build on auriga with `ggpull && make install`. Use `make deploy-remote` only for quick iterations.
+| Target | Use |
+| --- | --- |
+| `make build`, `make install` | Build locally; install binary, config defaults, prompts and suites. |
+| `make test`, `make test-all` | Run short or full Go tests. |
+| `make fmt`, `make vet`, `make lint` | Format and validate Go code. `make all` also runs short tests and build. |
+| `make smoke` | Run `contrib/auriga-smoke.py` **locally on the host under test** against its installed CLI. |
+| `make smoke SMOKE_ARGS=--live` | Opt into slot 1 switches, rollback and sweep on the test host. |
 
-## Architecture
+Smoke tests **must always run in the checkout on the host under test**. The target
+must invoke the runner directly, without SSH. The runner creates its fixtures,
+cleans up only what it generates, and verifies restoration in live mode.
+Record the installed commit and actual outcomes; fixtures and live checks
+establish different behavior. Before live tests, capture the config, units,
+enablement and other-slot PID, and confirm restoration afterward. Use one
+provisioned model per managed backend for routine smoke coverage.
 
-- `cmd/auriga/` — entry point
-- `internal/cli/` — Cobra commands
-  - `profile/` — create, delete, list, serve, stop, switch, setup, sync, prune, validate
-  - `model/` — list, create, ensure, prune
-  - `benchmark/` — run, list, show, compare, download, suites
-  - `serve/` — start, stop, list (direct llama-server management)
-  - `show/` — config, perf
-  - `sweep/` — init, validate, run (parameter tuning)
-  - `ps/` — running instance status
-- `internal/benchmark/` — benchmark execution engine
-  - `formats/` — pluggable format runners (humaneval, GSM8K, IFEval, etc.)
-  - `prompts/` — prompt templates for benchmark runs
-- `internal/perf/` — performance measurement (TTFT, tok/s, perplexity)
-- `internal/llamaserver/` — llama-server process management
-- `internal/ollama/` — Ollama API client
-- `internal/systemd/` — systemd user service generation
-- `internal/huggingface/` — HuggingFace API (model resolution, download, dflash discovery)
-- `internal/exec/` — command execution, file downloads, container sandbox (podman/docker)
-- `internal/ui/` — terminal UI (lipgloss, tables, confirmations)
-- `internal/config/` — configuration defaults and helpers
-- `contrib/` — external integrations (Home Assistant dashboards, stats server)
-- `suites/` — benchmark suite definitions (YAML registry, shipped to `~/.config/auriga/suites/`)
+For regular deployment, sign off the commits, push, then update the checkout on
+Auriga and run `make install` there. Use `make deploy-remote` only for quick
+iterations; do not hand-copy cross-compiled binaries. Do not restart services
+just to adopt read-path CLI changes.
 
-## CLI Commands
+## CLI domains and ownership
 
-### `auriga profile`
+| CLI domain | Public commands and shared implementation |
+| --- | --- |
+| `profile` | `list`, `create`, `setup`, `delete`, `sync`, `prune`, `validate`, `serve`, `switch`, `stop`. Use `internal/profilecatalog` for configured metadata, `internal/modelassets` for GGUF operations, and `internal/lifecycle` for managed slots. `internal/cli/profile/managed.go` wires current launch and recovery adapters. |
+| `model` | `list`, `create`, `ensure`, `prune`. `create` imports into Ollama; `ensure --profile` shares the sync path with `profile sync`. Ollama remains a separate service/catalog, outside managed inference slots. |
+| `ps` | One-shot and `--watch`. `internal/instances` reconciles observed processes, units, containers and endpoints. Observation and ownership are separate; an external instance can be visible without being stoppable. |
+| `show` | `config` presents configured connections and profiles. `perf [profile]` measures observed instances via `internal/inference` and `internal/perf`. Use `--ppl` to request uncached llama-server perplexity; ordinary perf can show cached results. |
+| `benchmark` | `suites`, `download <suite>`, `run --slot N` or `run --profile NAME`, `list`, `show`, `compare`. `internal/benchmark` owns execution and saved results; `formats.FormatRunner` owns suite prompt construction and scoring. |
+| `sweep` | `init`, `validate --config`, `run --config --format json\|csv`. Trials use in-memory llama-server overrides and the common slot lifecycle. Restore the prior occupant, or the empty slot, after the experiment. Return an explicit unsupported diagnostic for other providers. |
 
-| Command | Purpose |
-|---------|---------|
-| `profile create` | Create a new profile from HuggingFace repo |
-| `profile setup` | Interactive setup (downloads model + mmproj + drafter) |
-| `profile serve` | Start llama-server with a profile |
-| `profile switch` | Stop current and start new profile on same port |
-| `profile stop` | Stop a running profile |
-| `profile list` | List profiles with SPEC column (mtp/dflash/-) |
-| `profile sync` | Download missing model/mmproj/drafter files |
-| `profile prune` | Delete orphaned .gguf files not referenced by any profile |
-| `profile validate` | Check ctx_size, memory fit, missing files, drafter repos |
-| `profile delete` | Remove a profile from config |
+`cmd/auriga` is the entry point; `internal/cli` registers the Cobra tree. There is
+no standalone `serve` domain: lifecycle commands live under `profile`.
+`internal/llamaserver`, `internal/vllm`, and `internal/strata` supply launch and
+provider behavior; `internal/systemd` and `internal/exec` handle OS mechanics.
+`internal/ui` provides shared table and confirmation rendering. Keep provider
+special cases out of shared table layouts and measurement loops.
 
-### `auriga benchmark`
+## Configuration and formats
 
-| Command | Purpose |
-|---------|---------|
-| `benchmark run --slot N` | Run a suite against a running llama-server slot |
-| `benchmark list` | List benchmark results (reads summary.json) |
-| `benchmark show <run>` | Show detailed per-problem results |
-| `benchmark compare` | Compare results across runs |
-| `benchmark download --slot N` | Download benchmark datasets |
-| `benchmark suites` | List available/installed suites from registry |
+- **Auriga config:** `~/.config/auriga/config.yaml` or explicit `--config`.
+  Preserve existing defaults and environment aliases; reject malformed explicit
+  config. See [`config.yaml.example`](config.yaml.example) and
+  `internal/cli/root.go` for the supported inputs. YAML remains the source of
+  truth; `profile create/delete` preserve unrelated values, comments, and
+  permissions through the YAML writer. Sweeps never write this file.
+- **Config keys:** `llama_server` holds shared slot ports, legacy llama-server
+  defaults, GGUF/projector paths and perplexity settings; `vllm` holds launcher
+  and container defaults; `ollama` holds its separate catalog and endpoint;
+  `benchmark` holds limits, suite location and result storage; `profiles`
+  contains named profiles. Common profile fields are `backend` (defaults to
+  `llama-server`), `type`, `port`, `ctx_size`, `repo`, `bin`, and `flags` where
+  supported.
+- **Provider inputs:** llama-server uses `model`, optional `mmproj`,
+  `mtp_drafter`/`dflash`, and optional drafter repo overrides. vLLM uses
+  `model_dir` and resolves the launcher from profile `bin`, then `vllm.bin`,
+  then `vllm` on `PATH`; a Podman wrapper is an explicit choice. Strata uses
+  private qualified runtime JSON referenced by `runtime_config`; preserve
+  auth, pack paths and qualified tuning. See [Strata operations](docs/strata.md)
+  before changing its launch or recovery.
+- **Assets:** preserve nested/split GGUF names, profile-specific and legacy flat
+  projectors, and existing alternate local revisions. Drafter repos fall back
+  to the profile repo. With drafters configured, reuse the existing
+  `--model-draft` injection and honor an explicit flag. `create/setup --dflash`
+  discover drafters in the supplied repo; vLLM/Strata use manual or
+  provider-specific provisioning.
+- **Benchmark suite and artifacts:** suites use `suite.yaml` plus the dataset
+  declared by its `problems` field (commonly JSONL). Shipped suites live in
+  `suites/`. Runs live in `benchmark.results_dir` with per-problem
+  `metadata.json`, JSON `summary.json` on completion, and a `latest` symlink.
+  Keep the fail-fast benchmark warmup before publishing a new run. Readers
+  share summary loading; preserve legacy results without backend
+  metadata. Keep resumable per-problem results on interruption, skip prior
+  successes, and rerun failures only with `--retry-failed`. Code evaluation
+  uses the existing Podman/Docker sandbox.
+- **Sweep artifacts:** `sweep ... --config` selects the sweep YAML, not the
+  main YAML. Preserve existing parameter syntax and JSON/CSV report layouts.
+  Record failed trials and partial results honestly.
+- **Presentation:** `profile list` keeps
+  `PROFILE BACKEND TYPE PORT SPEC REPO MODEL VISION BIN`; `PORT` is
+  configured/default and `BIN` is the effective executable. In both `ps`
+  tables, `DETAILS` is `ctx:<tokens> kv:<type> vision:<bool> spec:<kind>`, with
+  `-` for unknown values and no `draft:` field. `ps` uses observed ports,
+  launch facts and health; `show config` shows configuration and suggested
+  URLs, not evidence that a provider is listening. Use one schema per command
+  across providers and keep missing metrics distinct from measured zero.
 
-Benchmark execution is slot-based (`--slot 1` or `--slot 2`). Supports `--resume` and `--retry-failed` for interrupted runs. Results stored per profile in `benchmark.results_dir`.
+## Musts
 
-### `auriga sweep`
+- **Slots are shared.** Configured defaults are slot 1 for dense/unknown
+  (8090) and slot 2 for MoE (8091), using `llama_server.slot_1_port` and
+  `slot_2_port`. `profiles.<name>.port` pins the profile. Require explicit `--slot` for
+  serve/switch; unpinned profiles can run in either slot. Reject a pin mismatch,
+  invalid/equal slot ports, and raw flags that override the approved bind before
+  touching services. A legacy port such as 8094 is not an implicit third slot.
+- **Ownership before mutation.** Validate assets, executable and recovery
+  before stopping anything; recheck the occupant under the effective port
+  lock. `serve` requires an empty slot. `switch` can replace any verified
+  managed backend without `--force`; `--force` is compatibility only.
+  `--yes` bypasses prompts, never checks. Stop only the verified selected
+  occupant; named stop cannot fall back to a different profile and no-arg
+  stop is scoped to managed slots. Preserve unrelated slots and reject
+  unmanaged, stale, or ambiguous ownership.
+- **Readiness and recovery.** Verify readiness and served identity together.
+  Capture the previous launch with active overrides, mode and enablement;
+  reuse Strata's verified saved runtime. On partial stop, failed start or
+  cancellation, use bounded cleanup/recovery independent of the cancelled
+  context. Restore only when safe and report both the original and recovery
+  errors. Do not infer ownership solely from a configured port or model name.
+- **Pin measurement targets.** Resolve one observed endpoint and model for a
+  benchmark or perf operation. Explicit inactive or ambiguous profiles must
+  fail instead of measuring a different service. Keep auth private and redact
+  credentials from previews, output, and artifacts. Report unavailable
+  provider metrics and estimates explicitly.
+- **Dry run and deletion.** Preview without downloads, writes, or service
+  changes. Recheck configured and active references before pruning; fail closed
+  when active asset inspection is incomplete. Protect split shards, projectors,
+  drafters and Strata packs. Use staged writes for downloads/config updates;
+  preserve verification and retries, and never report incomplete files as ready.
 
-| Command | Purpose |
-|---------|---------|
-| `sweep init <profile>` | Generate sweep config YAML |
-| `sweep validate --config` | Validate sweep config before running |
-| `sweep run --config` | Execute parameter sweep, produce JSON/CSV report |
+## Model and service conventions
 
-### `auriga show`
+- Prefer trusted Q8_0/Q8_K_XL GGUFs (for example, Unsloth or bartowski)
+  with MTP where available. Use Q4 when Q8
+  cannot fit the intended concurrent setup. MTP built into the model, external
+  MTP drafters, and DFlash are distinct. Use qualified binaries and runtime
+  flags rather than assuming all provider builds have the same capabilities.
+- Size context against the model limit and measured GTT budget for both active
+  profiles. For direct launches, `--ctx-size` overrides profile `ctx_size`,
+  then `llama_server.ctx_size` (default 131072); Strata uses profile/provider
+  defaults when no CLI override is supplied. Typical starting points are
+  65536 for dense and 131072 for MoE; validate larger contexts on the host.
+- Preserve `auriga-llama-server-{port}.service` (also used by direct vLLM),
+  `auriga-strata-{port}.service`, and `/tmp/auriga-llama-server-{port}.pid`
+  compatibility. A unit name alone does not establish backend or ownership.
 
-| Command | Purpose |
-|---------|---------|
-| `show config` | Display resolved configuration |
-| `show perf [profile]` | Quick perf test: TTFT, prompt tok/s, gen tok/s, perplexity |
+## References to open when the task touches them
 
-`show perf` runs warmup before measuring, uses median of 5 runs with min-max range. Perplexity auto-measured on first run and cached.
-
-### `auriga ps`
-
-Shows running llama-server instances with SPEC column (detected from process args).
-
-### `auriga model`
-
-| Command | Purpose |
-|---------|---------|
-| `model list` | List available models |
-| `model create` | Create a new model entry |
-| `model ensure` | Ensure model files exist |
-| `model prune` | Clean up unused model files |
-
-## Standards
-
-### Model Quantization Priority
-
-Prefer Q8 with MTP (Multi-Token Prediction) for all profiles. MTP provides ~2x speedup on Strix Halo.
-
-- Always use Q8_0 or Q8_K_XL quants when available
-- Q4 only when Q8 is too large for parallel setup (e.g., 80B MoE models)
-- Prefer MTP-enabled GGUFs (built-in speculative decoding)
-- Trusted GGUF sources: unsloth, bartowski
-
-### Speculative Decoding
-
-Three types supported:
-- **MTP (Multi-Token Prediction)** — built-in draft heads, flags: `--spec-type draft-mtp --spec-draft-n-max 2`
-- **External MTP drafter** — separate drafter GGUF via `mtp_drafter` field
-- **DFlash** — proprietary drafter (Muse Glimmer), via `dflash` field
-
-MTP + mmproj works on llama-server b9601+: MTP accelerates text turns, auto-fallback for vision turns.
-
-### MoE vs Dense Port Convention
-
-MoE models MUST NOT run on the same port as dense models on llama-server.
-
-- Dense models (e.g., Qwen3.8-27B, gemma-4-31B) run on `llama_server.slot_1_port` (default 8090)
-- MoE models (e.g., Qwen3.6-35B-A3B, gemma-4-26B-A4B) run on `llama_server.slot_2_port` (default 8091)
-- MoE detection heuristic: model name containing `-A\d+B` pattern (e.g., `-A3B`, `-A4B`)
-
-Port resolution chain:
-```
-profile.port (explicit override) > type-derived port (dense/moe) > slot_1_port > 8090
-```
-
-### Context Size Convention
-
-Context size defaults maximize usable context while ensuring dual-instance (dense + MoE) fits in available GTT from configuration or the system.
-
-Resolution chain:
-```
---ctx-size flag > profiles.X.ctx_size > llama_server.ctx_size > 131072
-```
-
-Guidelines:
-- **Dense models**: 65536 (65K). Dense models are larger per-param, conserve memory for MoE on the other port.
-- **MoE models**: 131072 (131K) minimum. Use 262144 (262K) when the model supports it AND dual-instance fits.
-- Qwen3.6 MoE (35B-A3B): supports 262K, fits in dual with any dense model.
-- Qwen3-Coder-Next (46GB Q4): 131K only — 262K too tight for dual with large dense models.
-- gemma4/ornith MoE: 131K (architecture max).
-
-Memory estimation for dual-instance:
-- Model size + KV cache (Q8: ~64KB/token for MoE with GQA, ~128KB for dense)
-- Both must fit within detected GTT total
-
-### Naming Conventions
-
-- PID files: `/tmp/auriga-llama-server-{port}.pid`
-- Systemd services: `auriga-llama-server-{port}.service`
-
-### Test Style
-
-Table-driven with Gherkin naming: `"When X, it should Y"`. No repetitive individual subtests.
-
-## Config
-
-Config file: `~/.config/auriga/config.yaml`
-
-### Top-level sections
-
-| Section | Purpose |
-|---------|---------|
-| `ollama` | Ollama host, models_dir, model list (backup backend) |
-| `llama_server` | Binary path, gguf/mmproj dirs, ports (`slot_1_port`/`slot_2_port`), perplexity config |
-| `profiles` | Named model configurations (see below) |
-| `benchmark` | max_tokens, max_retries, gen_timeout, results_dir |
-
-### Profile fields
-
-- `repo` — HuggingFace repo
-- `model` — GGUF filename
-- `bin` — llama-server binary path override (use `llama-server-strix-halo` or `llama-server-stock`, never bare `llama-server`)
-- `mmproj` — multimodal projector (optional)
-- `type` — `dense` or `moe` (auto-detected from model name if omitted)
-- `port` — explicit port override (optional)
-- `ctx_size` — context window size override (optional)
-- `flags` — extra llama-server flags
-- `mtp_drafter` — external MTP drafter GGUF filename (optional, stored in gguf_dir)
-- `mtp_drafter_repo` — HuggingFace repo for the drafter (optional, for sync)
-- `dflash` — DFlash drafter GGUF filename (optional, stored in gguf_dir)
-- `dflash_repo` — HuggingFace repo for the DFlash drafter (optional, for sync; falls back to `repo`)
-
-### Drafter Auto-Injection
-
-`profile serve` and `profile switch` auto-inject `--model-draft <path>` when:
-- `mtp_drafter` or `dflash` is set in the profile config
-- The drafter file exists on disk in `gguf_dir`
-- `--model-draft` is not already in the profile's flags
-
-Both commands verify drafter file existence before starting and show DFlash/MTP Drafter in the confirmation panel.
-
-### Drafter Auto-Discovery
-
-`profile create --dflash` and `profile setup --dflash` auto-discover dflash drafter GGUFs:
-- Calls `huggingface.ResolveDFlash(repo)` to find files with "dflash" in name + `.gguf` extension
-- Downloads the drafter to `gguf_dir` (setup) or suggests `profile sync` (create)
-- Writes the `dflash` field to the profile config
-
-### Profile Lifecycle
-
-- `auriga profile sync` — downloads missing model/mmproj/drafter files from HuggingFace (uses `dflash_repo` > `repo` fallback for dflash, `mtp_drafter_repo` > `repo` for mtp_drafter)
-- `auriga profile prune` — detects and deletes orphaned .gguf files not referenced by any profile (checks model, mmproj, mtp_drafter, dflash fields)
-- `auriga profile validate` — checks ctx_size vs model max (from GGUF metadata), estimates memory (model + KV cache + drafters), validates dual-instance fit against GTT, detects missing files (model, mmproj, drafters), warns on mtp_drafter/dflash without repo for sync
-- `auriga profile list` — shows SPEC column (mtp/dflash/- based on config flags and drafter fields)
-- `auriga ps` — shows SPEC column for running llama-server instances (detected from process args)
-
-## Benchmark System
-
-Benchmarks use a pluggable format runner system (`internal/benchmark/formats/`). Each format implements `BuildPrompt`, `ValidateResponse`, and `BuildRetryPrompt`.
-
-Suite definitions live in `suites/` (YAML registry) and are installed to `~/.config/auriga/suites/`. Use `auriga benchmark suites` to list available and installed suites.
-
-Execution is container-sandboxed (podman with docker fallback) for code evaluation. SELinux labeling disabled for compatibility.
-
-Results are stored per-profile in `benchmark.results_dir` with per-problem metrics and summary.json.
-
-## Contrib
-
-- `contrib/auriga-stats-server.py` — HTTP stats server for llama-server metrics
-- `contrib/homeassistant/` — Home Assistant dashboard, sensors, and templates for monitoring
+- **Refactor and new providers:** [RF-0001 design](docs/refactor/RF-0001-2026-12-02-backend-contracts/design.md)
+  for contracts and intended seams, [delivery matrix](docs/refactor/RF-0001-2026-12-02-backend-contracts/implementation.md)
+  for acceptance criteria, and [progress](docs/refactor/RF-0001-2026-12-02-backend-contracts/progress.md)
+  for known gaps. Check current code before treating the target design as implemented.
+- **Server operations and deployments:** [server guide](docs/server.md),
+  including AI Services for deployment conventions; [measured hardware](docs/server-hardware.md)
+  for memory and device limits.
+- **Functional checks:** [Smoke tests](docs/smoke-tests.md) for invocation,
+  cleanup requirements, the flag inventory and live evidence.
