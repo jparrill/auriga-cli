@@ -57,7 +57,7 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 	var container *podman.Spec
 	if selected.Backend == podman.Backend {
 		if opts.CtxSize != 0 {
-			return fmt.Errorf("Podman context is configured by the service; --ctx-size is unsupported")
+			return fmt.Errorf("--ctx-size is unsupported for Podman profiles; configure context in the service")
 		}
 		contextSize = 0
 		if selected.Podman == nil {

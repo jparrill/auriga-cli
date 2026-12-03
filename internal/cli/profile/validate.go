@@ -336,7 +336,7 @@ func validateProfile(name, ggufDir string) profileValidation {
 				port = config.SlotPort(slot)
 			}
 			if port == 0 || (port != config.SlotPort(1) && port != config.SlotPort(2)) {
-				err = fmt.Errorf("Podman profile port must match a managed slot")
+				err = fmt.Errorf("profile port must match a managed Podman slot")
 			} else {
 				var spec podman.Spec
 				spec, err = s.Resolve(viper.ConfigFileUsed(), port)

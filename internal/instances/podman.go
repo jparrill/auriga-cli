@@ -31,6 +31,11 @@ func (podmanObserver) observe(ctx context.Context, s snapshot) []Instance {
 			if o.Unit != "" {
 				p.Management = "quadlet"
 			}
+			if o.Container.ID == "" {
+				p.Health = "inactive"
+				out = append(out, p)
+				continue
+			}
 			probe, cancel := context.WithTimeout(ctx, probeTimeout)
 			if err := p.Endpoint.Ready(probe); err == nil {
 				p.Health = "healthy"

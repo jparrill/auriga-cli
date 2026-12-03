@@ -14,6 +14,13 @@ type testLaunch func(context.Context) error
 
 func (l testLaunch) Start(ctx context.Context) error { return l(ctx) }
 
+type testStagedLaunch struct {
+	testLaunch
+	stage func() error
+}
+
+func (l testStagedLaunch) Stage(context.Context) error { return l.stage() }
+
 type testEnvironment struct {
 	active        []instances.Instance
 	calls         []string
@@ -62,6 +69,37 @@ func (e *testEnvironment) Stop(_ context.Context, p instances.Instance) error {
 		e.cancelOnStop()
 	}
 	return e.stopError
+}
+
+func TestStageBeforeSlotReplacement(t *testing.T) {
+	tests := []struct {
+		name       string
+		stageError bool
+	}{
+		{"When an image cannot be staged, it should leave the approved occupant running", true},
+		{"When the occupant changes during staging, it should refuse to stop the new occupant", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			t.Setenv("HOME", t.TempDir())
+			previous := instances.Instance{Port: 18090, Profile: "previous", Owner: &instances.Owner{PID: 42}}
+			env := testEnvironment{active: []instances.Instance{previous}}
+			launch := testStagedLaunch{
+				testLaunch: func(context.Context) error { t.Error("unsafe launch"); return nil },
+				stage: func() error {
+					if tt.stageError {
+						return errors.New("registry unavailable")
+					}
+					env.active[0].Owner = &instances.Owner{PID: 43}
+					return nil
+				},
+			}
+			slot := Slot{Port: previous.Port, Env: &env}
+			g.Expect(slot.Apply(t.Context(), &previous, launch)).NotTo(Succeed())
+			g.Expect(env.calls).To(Equal([]string{"prepare previous"}))
+		})
+	}
 }
 
 func TestSlotReplacement(t *testing.T) {

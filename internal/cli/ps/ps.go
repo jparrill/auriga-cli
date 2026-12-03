@@ -154,8 +154,12 @@ func statusRow(instance instances.Instance) processInfo {
 	if instance.Vision != nil {
 		vision = strconv.FormatBool(*instance.Vision)
 	}
+	status := "active"
+	if instance.Health == "inactive" {
+		status = "stopped"
+	}
 	return processInfo{
-		Component: instance.Backend, Status: "active", PID: ui.FormatPort(instance.PID),
+		Component: instance.Backend, Status: status, PID: ui.FormatPort(instance.PID),
 		Port: ui.FormatPort(instance.Port), Model: ui.ValueOrDash(instance.Model), Binary: instance.Binary, Image: instance.Image,
 		Profile: ui.ValueOrDash(instance.Profile), ModelType: ui.ValueOrDash(instance.Type),
 		Managed: ui.ValueOrDash(instance.Management), Health: ui.ValueOrDash(instance.Health),

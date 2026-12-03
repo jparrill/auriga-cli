@@ -2,6 +2,7 @@
 """Exercise an installed Auriga binary and remove the smoke fixtures on exit."""
 
 import argparse
+import base64
 import contextlib
 import csv
 import fcntl
@@ -16,12 +17,14 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -346,7 +349,8 @@ class Smoke:
             self.cli("podman-inline", "--yes", "profile", "serve", "smoke-inline", "--slot", 1, "--daemon",
                      config=path, timeout=75)
             require(self.models(host) == ["fixture-api"], "Inline graph did not serve expected model")
-            self.mapped_container(host, api_port)
+            initial = self.mapped_container(host, api_port)
+            self.podman_pull_refusal(config, host, api_port, initial["Id"])
             self.cli("podman-compose", "--yes", "profile", "switch", "smoke-compose", "--slot", 1, "--persistent",
                      config=path, timeout=75)
             saved = self.mapped_container(host, api_port)
@@ -371,6 +375,25 @@ class Smoke:
         finally:
             self.stop_podman_profiles(path, "smoke-inline", "smoke-compose")
         self.unchanged(all_pids=True)
+
+    def podman_pull_refusal(self, config, port, target, original):
+        image = f"127.0.0.1:{free_port()}/auriga/smoke:current"
+        fixture = self.dir / "podman-pull.yaml"
+        workload = {"model_id": "unused", "container_port": target, "pull_policy": "never",
+                    "inline": {"image": image}}
+        config["profiles"]["smoke-pull"] = {"backend": "podman", "podman": workload}
+        try:
+            self.write_yaml(fixture, config)
+            args = ("--yes", "profile", "switch", "smoke-pull", "--slot", 1)
+            self.cli("podman-never-missing", *args, config=fixture, expected_error="pull_policy: never")
+            self.podman("tag", PYTHON_IMAGE, image)
+            workload["pull_policy"] = "always"
+            self.write_yaml(fixture, config)
+            self.cli("podman-always-unavailable", *args, config=fixture, timeout=75, expected_error="pull.*current")
+            require(self.mapped_container(port, target)["Id"] == original, "pull failure stopped the occupant")
+        finally:
+            self.podman("untag", image, check=False)
+            del config["profiles"]["smoke-pull"]
 
     def catalogs(self):
         for backend in ("all", "ollama", "llama-server"):
@@ -597,6 +620,79 @@ class Smoke:
                     for row in rows if len(row) >= 10),
                 f"no measured performance row for {profile}")
 
+    def live_podman(self):
+        source = HOME / "infra/services/halogen/compose.yaml"
+        image_config = yaml.safe_load(source.read_text())["services"]["halogen"]
+        allowed = ("image", "ipc", "devices", "group_add", "ulimits", "environment", "volumes")
+        service = {key: image_config[key] for key in allowed if key in image_config}
+        # Host IPC requires no label on this workload. Avoid relabeling weights
+        # shared with the existing standalone instance.
+        service["volumes"] = [mount.removesuffix(":ro,Z") + ":ro"
+                              if mount.endswith(":ro,Z") else mount for mount in service["volumes"]]
+        external = "Qwen3.8-2b-Halogen"
+        original = self.podman("container", "inspect", "--format", "{{.Id}}", external)
+        require(self.models(8731) == [HALOGEN], "standalone Halogen is not healthy before smoke")
+        devices = list(Path("/sys/class/drm").glob("card*/device/mem_info_gtt_total"))
+        headroom = max((int(path.read_text()) - int(path.with_name("mem_info_gtt_used").read_text())
+                        for path in devices), default=0)
+        require(headroom >= 24 << 30, "insufficient reported GTT headroom for a second Halogen instance")
+        compose, cfg = self.dir / "live-halogen.yaml", self.dir / "live-podman.yaml"
+        self.write_yaml(compose, {"services": {"halogen": service}})
+        config = yaml.safe_load(self.config.read_text())
+        common = {"model_id": HALOGEN, "container_port": 8731, "health_path": "/health", "pull_policy": "never"}
+        inline, persistent = "halogen-inline-smoke", "halogen-compose-smoke"
+        config["profiles"].update({
+            inline: {"backend": "podman", "port": self.port, "type": "dense",
+                     "podman": {**common, "inline": service}},
+            persistent: {"backend": "podman", "port": self.port, "type": "dense",
+                         "podman": {**common, "compose": {"file": compose.name, "service": "halogen"}}},
+        })
+        self.write_yaml(cfg, config)
+        try:
+            self.cli("switch-live-halogen-inline", "--yes", "profile", "switch", inline, "--slot", 1,
+                     config=cfg, timeout=225)
+            self.mapped_container(self.port, 8731, ipc="host")
+            self.cli("switch-live-halogen-quadlet", "--yes", "profile", "switch", persistent, "--slot", 1,
+                     "--persistent", config=cfg, timeout=225)
+            require(self.models(self.port) == [HALOGEN], "Quadlet did not serve Halogen")
+            item = self.mapped_container(self.port, 8731, ipc="host")
+            require(any(mount["Destination"] == "/models" and not mount["RW"] for mount in item["Mounts"]),
+                    "Halogen model mount is not read-only")
+            self.halogen_vision()
+            self.cli("bench-live-halogen", "--yes", "benchmark", "run", "--profile", persistent,
+                     "--suite", "smoke", "--timeout", 120, config=cfg, timeout=180)
+            summary = json.loads((self.runs / "latest/summary.json").read_text())
+            require(len(summary) == 1 and summary[0]["success"] and summary[0]["backend"] == "podman",
+                    "expected one successful benchmark through the Podman endpoint")
+            perf = self.cli("perf-live-halogen", "show", "perf", persistent, config=cfg, timeout=240)
+            require(any(re.search(r"\b[1-9]\d*ms\b", line) and persistent in line for line in perf.splitlines()),
+                    "Halogen TTFT was not reported")
+            self.cli("switch-live-halogen-to-native", "--yes", "profile", "switch", QWEN, "--slot", 1,
+                     "--persistent", "--ctx-size", 8192, config=cfg, timeout=240)
+            self.status("ps-native-after-podman", QWEN, "llama-server")
+        finally:
+            self.stop_podman_profiles(cfg, inline, persistent)
+            require(self.podman("container", "inspect", "--format", "{{.Id}}", external) == original
+                    and self.models(8731) == [HALOGEN], "standalone Halogen was changed")
+            self.unchanged()
+
+    def halogen_vision(self):
+        def chunk(name, data):
+            return struct.pack("!I", len(data)) + name + data + struct.pack("!I", zlib.crc32(name + data))
+
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", 128, 128, 8, 2, 0, 0, 0))
+        png += chunk(b"IDAT", zlib.compress((b"\0" + b"\xf0\x0f\x0c" * 128) * 128)) + chunk(b"IEND", b"")
+        payload = {"model": HALOGEN, "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "What is the dominant color? Reply with one English color word."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}},
+        ]}], "enable_thinking": False, "temperature": 0, "max_tokens": 64}
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                                         data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            require("red" in json.load(response)["choices"][0]["message"]["content"].lower(),
+                    "Halogen did not identify a red PNG")
+
     def readers(self):
         runs = sorted(path.name for path in self.runs.iterdir()
                       if not path.is_symlink() and (path / "summary.json").is_file())
@@ -799,6 +895,7 @@ class Smoke:
             self.case("SM-09 sweep CSV", lambda: self.sweep("csv"))
             self.case("SM-13 interrupt and resume", self.interrupt)
             self.case("SM-13 retry failed benchmark", self.retry_failed)
+            self.case("SM-PD-02 Halogen device, text, vision and native switch", self.live_podman)
             self.case("SM-14 named stop and daemon serve", self.daemon)
         finally:
             self.case("SM-10 restore original services", self.restore)

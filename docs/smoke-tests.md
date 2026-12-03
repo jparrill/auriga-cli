@@ -36,8 +36,10 @@ slot 1 is either free with its native service disabled or running the
 enabled Qwen service, and the existing llama-server in slot 2 is healthy.
 Do not run other lifecycle or sweep commands against these slots during
 the run. SM-PD-01 uses an isolated host port in both modes and checks the
-published API, generated Quadlet, service restart and exact-image rollback
-after a helper fails.
+published API, pull refusal, generated Quadlet, service restart and exact-image
+rollback after a helper fails. Live SM-PD-02 qualifies the provisioned Halogen
+image with text, vision and native/Podman transitions without restarting the
+standalone Halogen service on port 8731.
 
 Temporary configuration, logs, suites, model fixtures, and benchmark results
 are removed on normal exit or a handled interruption. Live mode restores the

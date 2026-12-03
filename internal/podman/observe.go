@@ -32,6 +32,13 @@ func Observe(ctx context.Context) []Observation {
 		index := len(r.Images) - 1
 		c, err := inspect(ctx, r.name(index))
 		if err != nil {
+			// A stopped persistent slot can still start on the next login.
+			// Reserve it until the operator explicitly removes its activation.
+			if r.Persistent && r.verifyUnitSources() == nil && r.verifyUnits(ctx) == nil {
+				found, checkErr := exists(ctx, "container", r.name(index))
+				result = append(result, Observation{Profile: r.Profile, LaunchID: r.ID,
+					Unit: r.endpointUnit(), Port: r.Port, Owned: checkErr == nil && !found, Endpoint: r.endpoint()})
+			}
 			continue
 		}
 		o := Observation{Profile: r.Profile, LaunchID: r.ID, Container: c, Port: r.Port, Endpoint: r.endpoint()}
@@ -106,6 +113,19 @@ func Recovery(ctx context.Context, launch, apiID string) (*Launch, error) {
 }
 
 func Stop(ctx context.Context, launch, apiID string) error {
+	if apiID == "" {
+		r, err := readRecord(launch)
+		if err != nil {
+			return err
+		}
+		if !r.Persistent {
+			return errors.New("cannot stop a Podman launch without verified ownership")
+		}
+		if found, err := exists(ctx, "container", r.name(len(r.Images)-1)); err != nil || found {
+			return errors.New("Podman API container changed after approval")
+		}
+		return r.stop(ctx, false)
+	}
 	r, _, err := verifiedRecord(ctx, launch, apiID)
 	if err != nil {
 		return err
