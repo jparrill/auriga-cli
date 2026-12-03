@@ -23,6 +23,7 @@ import (
 
 type Endpoint struct {
 	URL, Model, Backend string
+	HealthPath          string
 	key                 string
 }
 
@@ -228,7 +229,25 @@ func (e Endpoint) RunningModel(ctx context.Context) (string, error) {
 }
 
 func (e Endpoint) Ready(ctx context.Context) error {
-	resp, err := e.Request(ctx, "GET", "/health", nil)
+	path := "/health"
+	if e.Backend == "podman" {
+		if e.HealthPath != "" {
+			resp, err := e.Request(ctx, "GET", e.HealthPath, nil)
+			if err != nil {
+				return err
+			}
+			_ = resp.Body.Close()
+		}
+		model, err := e.RunningModel(ctx)
+		if err != nil {
+			return err
+		}
+		if model != e.Model {
+			return fmt.Errorf("served model does not match the Podman profile")
+		}
+		return nil
+	}
+	resp, err := e.Request(ctx, "GET", path, nil)
 	if err != nil {
 		return err
 	}

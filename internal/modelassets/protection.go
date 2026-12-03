@@ -9,6 +9,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/instances"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/spf13/viper"
 )
 
@@ -30,10 +31,36 @@ func ProtectedReferences(ctx context.Context) (map[string]bool, error) {
 		return nil, err
 	}
 	refs := ConfiguredReferences()
+	mounts, err := podman.ActiveBindSources(ctx)
+	if err != nil {
+		return nil, err
+	}
 	ggufDir := config.ExpandHome(viper.GetString("llama_server.gguf_dir"))
 	projectorDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))
 	for name := range viper.GetStringMap("profiles") {
 		key := "profiles." + name + "."
+		if viper.GetString(key+"backend") == podman.Backend {
+			path := viper.ConfigFileUsed()
+			settings, err := podman.Load(path, name)
+			if err != nil {
+				return nil, fmt.Errorf("cannot inspect Podman assets of %q: %w", name, err)
+			}
+			port := viper.GetInt(key + "port")
+			if port == 0 {
+				port = config.SlotPort(1)
+				if viper.GetString(key+"type") == "moe" {
+					port = config.SlotPort(2)
+				}
+			}
+			spec, err := settings.Resolve(path, port)
+			if err != nil {
+				return nil, fmt.Errorf("cannot inspect Podman assets of %q: %w", name, err)
+			}
+			for _, m := range spec.Members {
+				mounts = append(mounts, m.BindSources()...)
+			}
+			continue
+		}
 		for _, field := range []string{"model", "dflash", "mtp_drafter"} {
 			if file := viper.GetString(key + field); file != "" {
 				active = append(active, assetPath(ggufDir, file))
@@ -41,6 +68,14 @@ func ProtectedReferences(ctx context.Context) (map[string]bool, error) {
 		}
 		if file := viper.GetString(key + "mmproj"); file != "" {
 			active = append(active, assetPath(projectorDir, file), assetPath(filepath.Join(projectorDir, name), file))
+		}
+	}
+	for _, mount := range mounts {
+		refs[filepath.Clean(mount)] = true
+		if real, err := filepath.EvalSymlinks(mount); err == nil {
+			refs[real] = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("cannot resolve protected Podman mount: %w", err)
 		}
 	}
 	for _, file := range active {
@@ -60,6 +95,26 @@ func ProtectedReferences(ctx context.Context) (map[string]bool, error) {
 		}
 	}
 	return refs, nil
+}
+
+// ProtectedFile includes configured and live bind roots and their descendants.
+func ProtectedFile(path string, refs map[string]bool) bool {
+	if refs[filepath.Base(path)] || withinReference(path, refs) {
+		return true
+	}
+	real, err := filepath.EvalSymlinks(path)
+	return err == nil && withinReference(real, refs)
+}
+
+func withinReference(path string, refs map[string]bool) bool {
+	for path = filepath.Clean(path); ; path = filepath.Dir(path) {
+		if refs[path] {
+			return true
+		}
+		if filepath.Dir(path) == path {
+			return false
+		}
+	}
 }
 
 func assetPath(dir, file string) string {

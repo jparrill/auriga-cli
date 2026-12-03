@@ -12,6 +12,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/lifecycle"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/profilecatalog"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/viper"
@@ -53,7 +54,22 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 			contextSize = 131072
 		}
 	}
-	launch, err := provider.prepare(launchRequest{profile: selected, slot: opts.Slot, context: contextSize,
+	var container *podman.Spec
+	if selected.Backend == podman.Backend {
+		if opts.CtxSize != 0 {
+			return fmt.Errorf("Podman context is configured by the service; --ctx-size is unsupported")
+		}
+		contextSize = 0
+		if selected.Podman == nil {
+			return errors.Join(selected.Diagnostics...)
+		}
+		spec, err := selected.Podman.Resolve(viper.ConfigFileUsed(), port)
+		if err != nil {
+			return err
+		}
+		container = &spec
+	}
+	launch, err := provider.prepare(launchRequest{ctx: ctx, podman: container, profile: selected, slot: opts.Slot, context: contextSize,
 		persistent: opts.Persistent, verify: !config.DryRun})
 	if err != nil {
 		return err
@@ -72,7 +88,18 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 		{Key: "Profile", Value: name}, {Key: "Backend", Value: selected.Backend},
 		{Key: "Model", Value: ui.ValueOrDash(selected.Model)}, {Key: "Mode", Value: mode},
 		{Key: "Slot", Value: strconv.Itoa(opts.Slot)}, {Key: "Port", Value: strconv.Itoa(port)},
-		{Key: "Binary", Value: ui.ValueOrDash(selected.Binary)}, {Key: "Context", Value: strconv.Itoa(contextSize)},
+		{Key: "Binary", Value: ui.ValueOrDash(selected.Binary)}, {Key: "Context", Value: ui.FormatPort(contextSize)},
+	}
+	if container != nil {
+		spec := container
+		params = append(params, ui.OrderedParam{Key: "Publication", Value: fmt.Sprintf("%s:%d → %d/tcp", podman.BindHost, port, spec.ContainerPort)},
+			ui.OrderedParam{Key: "Pull policy", Value: spec.Policy})
+		for _, member := range spec.Members {
+			params = append(params, ui.OrderedParam{Key: "Image (" + member.Name + ")", Value: member.Image})
+		}
+		if config.DryRun {
+			ui.Info(fmt.Sprintf("  Podman %s: %s:%d → %d/tcp, pull=%s", spec.Mode, podman.BindHost, port, spec.ContainerPort, spec.Policy))
+		}
 	}
 	if config.DryRun {
 		ui.Info(fmt.Sprintf("[dry-run] %s: %s (%s) on slot %d (port %d)", title, name, selected.Backend, opts.Slot, port))

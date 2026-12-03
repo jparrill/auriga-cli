@@ -57,6 +57,9 @@ Examples:
 }
 
 func runProfileSetup(name string, opts *setupOpts) error {
+	if profileBackend(name) == "podman" {
+		return fmt.Errorf("Podman profiles are configured in YAML and provisioned separately; use profile validate")
+	}
 	existing := viper.GetStringMap(fmt.Sprintf("profiles.%s", name))
 	if len(existing) > 0 {
 		return fmt.Errorf("profile %q already exists — delete it first with: auriga profile delete %s", name, name)

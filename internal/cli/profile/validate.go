@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jparrill/auriga-cli/internal/config"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -288,7 +289,7 @@ func validateConfigSchema(profiles map[string]any) []configCheck {
 
 	for name := range profiles {
 		prefix := fmt.Sprintf("profiles.%s", name)
-		if strata.IsProfile(name) {
+		if strata.IsProfile(name) || profileBackend(name) == podman.Backend {
 			continue
 		}
 		isVLLM := profileBackend(name) == "vllm"
@@ -322,6 +323,34 @@ func printLegend() {
 }
 
 func validateProfile(name, ggufDir string) profileValidation {
+	if profileBackend(name) == podman.Backend {
+		v := profileValidation{Name: name, Type: profileType(name)}
+		s, err := podman.Load(viper.ConfigFileUsed(), name)
+		if err == nil {
+			port := viper.GetInt("profiles." + name + ".port")
+			if !viper.IsSet("profiles." + name + ".port") {
+				slot := 1
+				if v.Type == "moe" {
+					slot = 2
+				}
+				port = config.SlotPort(slot)
+			}
+			if port == 0 || (port != config.SlotPort(1) && port != config.SlotPort(2)) {
+				err = fmt.Errorf("Podman profile port must match a managed slot")
+			} else {
+				var spec podman.Spec
+				spec, err = s.Resolve(viper.ConfigFileUsed(), port)
+				if err == nil {
+					err = spec.CheckFiles()
+				}
+			}
+		}
+		if err != nil {
+			v.Errors = append(v.Errors, err.Error())
+		}
+		v.Warnings = append(v.Warnings, "Podman context limit and memory fit are not estimated; qualify on hardware")
+		return v
+	}
 	if strata.IsProfile(name) {
 		v := profileValidation{Name: name, Type: profileType(name)}
 		r, err := strata.Resolve(name, 0)

@@ -11,6 +11,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/profilecatalog"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -81,6 +82,12 @@ func runShowConfig(out, warnings io.Writer) error {
 		for _, diagnostic := range profile.Diagnostics {
 			_, _ = fmt.Fprintf(warnings, "  %s %v\n", ui.WarningStyle.Render("⚠"), diagnostic)
 		}
+		if profile.Podman != nil {
+			port := ui.FormatPort(profile.Port)
+			endpoints = append(endpoints, endpoint{Service: "podman (" + profile.Name + ")", Type: profile.Type, Port: port,
+				Local: "http://" + net.JoinHostPort(podman.BindHost, port) + "/v1", LAN: "-", TS: "-"})
+			continue
+		}
 		if profile.Port <= 0 || seenPorts[profile.Port] {
 			continue
 		}
@@ -126,6 +133,20 @@ func printProfileDetails(out *bytes.Buffer, profiles []profilecatalog.Profile) {
 			ui.ValueOrDash(profile.Binary))
 	}
 	_ = tbl.PrintTo(out)
+	for _, profile := range profiles {
+		if profile.Podman == nil {
+			continue
+		}
+		spec, err := profile.Podman.Resolve(viper.ConfigFileUsed(), profile.Port)
+		if err != nil {
+			fmt.Fprintf(out, "  %s: %v\n", profile.Name, err)
+			continue
+		}
+		for _, member := range spec.Members {
+			fmt.Fprintf(out, "  %s: %s:%d → %d/tcp, pull=%s, %s=%s\n",
+				profile.Name, podman.BindHost, profile.Port, spec.ContainerPort, spec.Policy, member.Name, member.Image)
+		}
+	}
 }
 
 func summarizeFlags(flags []string) string {

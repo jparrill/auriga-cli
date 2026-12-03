@@ -17,6 +17,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -36,6 +37,7 @@ type processInfo struct {
 	Health    string
 	SpecType  string
 	Binary    string
+	Image     string
 }
 
 func NewPsCmd() *cobra.Command {
@@ -105,7 +107,7 @@ func printStatus(ctx context.Context) {
 func printLlamaServerDetail(procs []processInfo) {
 	var servers []processInfo
 	for _, p := range procs {
-		if (p.Component == "llama-server" || p.Component == "vllm" || p.Component == "strata") && p.Status == "active" {
+		if (p.Component == "llama-server" || p.Component == "vllm" || p.Component == "strata" || p.Component == podman.Backend) && p.Status == "active" {
 			servers = append(servers, p)
 		}
 	}
@@ -127,6 +129,11 @@ func printLlamaServerDetail(procs []processInfo) {
 		tbl.AddRow(s.Profile, slot, s.ModelType, s.Port, s.Component, spec, health, s.Managed, s.Extra)
 	}
 	tbl.Print()
+	for _, s := range servers {
+		if s.Image != "" {
+			fmt.Printf("  %s (port %s) image: %s\n", s.Profile, s.Port, s.Image)
+		}
+	}
 }
 
 func gatherStatus(ctx context.Context) []processInfo {
@@ -149,7 +156,7 @@ func statusRow(instance instances.Instance) processInfo {
 	}
 	return processInfo{
 		Component: instance.Backend, Status: "active", PID: ui.FormatPort(instance.PID),
-		Port: ui.FormatPort(instance.Port), Model: ui.ValueOrDash(instance.Model), Binary: instance.Binary,
+		Port: ui.FormatPort(instance.Port), Model: ui.ValueOrDash(instance.Model), Binary: instance.Binary, Image: instance.Image,
 		Profile: ui.ValueOrDash(instance.Profile), ModelType: ui.ValueOrDash(instance.Type),
 		Managed: ui.ValueOrDash(instance.Management), Health: ui.ValueOrDash(instance.Health),
 		SpecType: instance.Spec, Extra: inferenceDetails(ui.FormatPort(instance.Context), instance.KV, vision, instance.Spec),

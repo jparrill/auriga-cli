@@ -44,6 +44,20 @@ func (s Slot) Apply(ctx context.Context, approved *instances.Instance, launch La
 			if err != nil {
 				return fmt.Errorf("cannot prepare recovery on port %d: %w", s.Port, err)
 			}
+		}
+		if staged, ok := launch.(interface{ Stage(context.Context) error }); ok {
+			if err := staged.Stage(ctx); err != nil {
+				return err
+			}
+			currentAfterStage, err := s.occupant(ctx)
+			if err != nil {
+				return err
+			}
+			if !sameLaunch(current, currentAfterStage) {
+				return fmt.Errorf("occupant of port %d changed while staging the replacement", s.Port)
+			}
+		}
+		if current != nil {
 			if err := s.Env.Stop(ctx, *current); err != nil {
 				return s.restoreIfVacant(ctx, current, recovery, fmt.Errorf("stop %s on port %d: %w", current.Profile, s.Port, err))
 			}

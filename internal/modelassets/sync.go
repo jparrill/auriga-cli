@@ -54,9 +54,9 @@ func SyncProfile(name string) SyncResult {
 		}
 		return SyncResult{Name: name, Status: "ok", Detail: "local Strata pack and runtime verified (no download)"}
 	}
-	if viper.GetString("profiles."+name+".backend") == "vllm" {
-		ui.Ok(fmt.Sprintf("[%s] vllm backend — no GGUF sync needed", name))
-		return SyncResult{Name: name, Status: "skip", Detail: "vllm backend"}
+	if backend := viper.GetString("profiles." + name + ".backend"); backend == "vllm" || backend == "podman" {
+		ui.Ok(fmt.Sprintf("[%s] %s backend — assets are provisioned separately", name, backend))
+		return SyncResult{Name: name, Status: "skip", Detail: backend + " backend"}
 	}
 
 	repo := viper.GetString(fmt.Sprintf("profiles.%s.repo", name))

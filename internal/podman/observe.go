@@ -1,0 +1,142 @@
+package podman
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+func Observe(ctx context.Context) []Observation {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	root, err := stateRoot()
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var result []Observation
+	for _, entry := range entries {
+		r, err := readRecord(entry.Name())
+		if err != nil {
+			continue
+		}
+		index := len(r.Images) - 1
+		c, err := inspect(ctx, r.name(index))
+		if err != nil {
+			continue
+		}
+		o := Observation{Profile: r.Profile, LaunchID: r.ID, Container: c, Port: r.Port, Endpoint: r.endpoint()}
+		if r.Persistent {
+			o.Unit = r.endpointUnit()
+		}
+		if _, err := r.verify(ctx, false); err == nil && (r.Persistent || r.Containers[index] != "") {
+			o.Owned = !r.Persistent || (r.verifyUnits(ctx) == nil && r.verifyUnitSources() == nil)
+		}
+		result = append(result, o)
+	}
+	return result
+}
+
+func (r record) verifyUnitSources() error {
+	dir, err := quadletDir()
+	if err != nil {
+		return err
+	}
+	for _, file := range r.units(false) {
+		data, err := os.ReadFile(filepath.Join(dir, file.file))
+		if err != nil || string(data) != file.content {
+			return fmt.Errorf("Quadlet source changed: %s", file.file)
+		}
+	}
+	return nil
+}
+
+func verifiedRecord(ctx context.Context, launch, apiID string) (record, []Container, error) {
+	r, err := readRecord(launch)
+	if err != nil {
+		return r, nil, err
+	}
+	containers, err := r.verify(ctx, false)
+	if err != nil {
+		return r, nil, err
+	}
+	if containers[len(containers)-1].ID != apiID {
+		return r, nil, errors.New("Podman API container changed after approval")
+	}
+	if r.Persistent {
+		if err := r.verifyUnitSources(); err != nil {
+			return r, nil, err
+		}
+		if err := r.verifyUnits(ctx); err != nil {
+			return r, nil, err
+		}
+	}
+	return r, containers, nil
+}
+
+func Recovery(ctx context.Context, launch, apiID string) (*Launch, error) {
+	r, containers, err := verifiedRecord(ctx, launch, apiID)
+	if err != nil {
+		return nil, err
+	}
+	for i, container := range containers {
+		if !imageID.MatchString(container.Image) {
+			return nil, errors.New("cannot establish previous Podman image ID")
+		}
+		if found, err := exists(ctx, "image", container.Image); err != nil || !found {
+			return nil, errors.New("previous Podman image is unavailable for rollback")
+		}
+		r.Images[i] = container.Image
+		for _, path := range r.Spec.Members[i].BindSources() {
+			if _, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("not recoverable: bind source: %w", err)
+			}
+		}
+	}
+	return &Launch{record: r}, nil
+}
+
+func Stop(ctx context.Context, launch, apiID string) error {
+	r, _, err := verifiedRecord(ctx, launch, apiID)
+	if err != nil {
+		return err
+	}
+	return r.stop(ctx, false)
+}
+
+// ActiveBindSources records even external container mounts. Failure to inspect
+// the local store must not be used as evidence that an asset is unreferenced.
+func ActiveBindSources(ctx context.Context) ([]string, error) {
+	if runtime.GOOS != "linux" {
+		return nil, nil
+	}
+	if _, err := exec.LookPath("podman"); errors.Is(err, exec.ErrNotFound) {
+		return nil, nil
+	}
+	ids, err := output(ctx, "podman", "ps", "--no-trunc", "--format", "{{.ID}}")
+	if err != nil {
+		return nil, fmt.Errorf("cannot inspect active Podman mounts: %w", err)
+	}
+	var paths []string
+	for _, id := range strings.Fields(ids) {
+		c, err := inspect(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("cannot inspect active Podman mounts: %w", err)
+		}
+		for _, mount := range c.Mounts {
+			if mount.Type == "bind" && filepath.IsAbs(mount.Source) {
+				paths = append(paths, mount.Source)
+			}
+		}
+	}
+	return paths, nil
+}

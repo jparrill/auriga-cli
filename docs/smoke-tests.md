@@ -20,7 +20,9 @@ python3 contrib/auriga-smoke.py --expect-commit "$(git rev-parse --short HEAD)"
 python3 contrib/auriga-smoke.py --live
 ```
 
-The runner uses Python 3.11+, PyYAML, the installed Auriga CLI, and Ollama.
+The runner uses Python 3.11+, PyYAML, the installed Auriga CLI, Ollama,
+rootless Podman with Quadlet, and a locally provisioned
+`docker.io/library/python:3.10-slim` fixture image.
 It creates its own fixtures, including a small Hugging Face GGUF download
 and a loopback Ollama instance. Use `--binary /path/to/auriga` to test an
 isolated build. A failed assertion produces a nonzero exit; the case summary
@@ -30,9 +32,12 @@ The default run leaves the live inference services running. `--live` also
 switches slot 1 through native vLLM, Strata, and llama-server, exercises
 rollback and JSON/CSV sweeps, interrupts a benchmark after three saved
 successes, and tests resumption, retries, and daemon lifecycle. It assumes
-Auriga's Qwen service is enabled on slot 1 and the existing llama-server in
-slot 2 is healthy. Do not run other lifecycle or sweep commands against these
-slots during the run.
+slot 1 is either free with its native service disabled or running the
+enabled Qwen service, and the existing llama-server in slot 2 is healthy.
+Do not run other lifecycle or sweep commands against these slots during
+the run. SM-PD-01 uses an isolated host port in both modes and checks the
+published API, generated Quadlet, service restart and exact-image rollback
+after a helper fails.
 
 Temporary configuration, logs, suites, model fixtures, and benchmark results
 are removed on normal exit or a handled interruption. Live mode restores the
