@@ -54,6 +54,10 @@ test:
 test-all:
 	go test ./...
 
+.PHONY: smoke
+smoke:
+	python3 contrib/auriga-smoke.py $(SMOKE_ARGS)
+
 .PHONY: lint
 lint:
 	golangci-lint run ./...
@@ -87,6 +91,7 @@ help:
 	@echo "  build          Build for current platform"
 	@echo "  install        Build + install binary, config, prompts, suites dirs"
 	@echo "  test           Run tests"
+	@echo "  smoke          Test the locally installed CLI (SMOKE_ARGS=--live enables service switches)"
 	@echo "  lint           Run golangci-lint"
 	@echo "  fmt            Format code (gofmt + goimports)"
 	@echo "  vet            Run go vet"

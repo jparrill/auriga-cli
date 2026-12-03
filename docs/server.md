@@ -166,6 +166,9 @@ restore the prior profile if the replacement fails. Inspect the error and
 Port 8094 is not a third slot. A legacy instance on that port is outside the
 no-argument `profile stop` scope unless 8094 is configured as a slot port.
 
+After installing a new build, use the [Smoke tests](smoke-tests.md) to verify it
+against the running services.
+
 ### Systemd services
 
 Persistent llama-server and vLLM instances use
