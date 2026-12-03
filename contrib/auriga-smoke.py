@@ -392,7 +392,7 @@ class Smoke:
             self.cli("podman-always-unavailable", *args, config=fixture, timeout=75, expected_error="pull.*current")
             require(self.mapped_container(port, target)["Id"] == original, "pull failure stopped the occupant")
         finally:
-            self.podman("untag", image, check=False)
+            self.podman("untag", PYTHON_IMAGE, image, check=False)
             del config["profiles"]["smoke-pull"]
 
     def catalogs(self):

@@ -61,7 +61,7 @@ func (r record) verifyUnitSources() error {
 	for _, file := range r.units(false) {
 		data, err := os.ReadFile(filepath.Join(dir, file.file))
 		if err != nil || string(data) != file.content {
-			return fmt.Errorf("Quadlet source changed: %s", file.file)
+			return fmt.Errorf("source for Quadlet %s changed", file.file)
 		}
 	}
 	return nil
@@ -77,7 +77,7 @@ func verifiedRecord(ctx context.Context, launch, apiID string) (record, []Contai
 		return r, nil, err
 	}
 	if containers[len(containers)-1].ID != apiID {
-		return r, nil, errors.New("Podman API container changed after approval")
+		return r, nil, errors.New("API container changed after approval")
 	}
 	if r.Persistent {
 		if err := r.verifyUnitSources(); err != nil {
@@ -122,7 +122,7 @@ func Stop(ctx context.Context, launch, apiID string) error {
 			return errors.New("cannot stop a Podman launch without verified ownership")
 		}
 		if found, err := exists(ctx, "container", r.name(len(r.Images)-1)); err != nil || found {
-			return errors.New("Podman API container changed after approval")
+			return errors.New("API container changed after approval")
 		}
 		return r.stop(ctx, false)
 	}

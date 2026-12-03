@@ -174,7 +174,7 @@ func (l *Launch) Stage(ctx context.Context) error {
 
 func (l *Launch) Start(ctx context.Context) (result error) {
 	if len(l.Images) != len(l.Spec.Members) || len(l.Images) == 0 {
-		return errors.New("Podman launch has no staged images")
+		return errors.New("no staged images for the Podman launch")
 	}
 	var nonce [12]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -231,11 +231,11 @@ func (l *Launch) Start(ctx context.Context) (result error) {
 			break
 		}
 		if inspectErr != nil && !errors.Is(inspectErr, context.DeadlineExceeded) {
-			return fmt.Errorf("Podman launch failed verification: %w", inspectErr)
+			return fmt.Errorf("cannot verify Podman launch: %w", inspectErr)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("Podman endpoint for %s did not become ready: %w", l.Profile, ctx.Err())
+			return fmt.Errorf("endpoint for Podman profile %s did not become ready: %w", l.Profile, ctx.Err())
 		case <-time.After(300 * time.Millisecond):
 		}
 	}

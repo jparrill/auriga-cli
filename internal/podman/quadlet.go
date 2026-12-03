@@ -133,10 +133,10 @@ func (r record) writeUnits(exact bool) error {
 		data, err := os.ReadFile(path)
 		if exact {
 			if !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("Quadlet source already exists or is inaccessible: %s", path)
+				return fmt.Errorf("source for Quadlet already exists or is inaccessible: %s", path)
 			}
 		} else if err != nil || string(data) != r.units(true)[i].content {
-			return fmt.Errorf("Quadlet source has changed: %s", path)
+			return fmt.Errorf("source for Quadlet has changed: %s", path)
 		}
 		if err := atomicWrite(path, []byte(file.content)); err != nil {
 			return err
