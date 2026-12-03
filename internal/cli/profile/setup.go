@@ -137,15 +137,22 @@ func runProfileSetup(name string, opts *setupOpts) error {
 	}
 	params = append(params, ui.OrderedParam{Key: "GGUF dir", Value: ggufDir})
 
-	confirmed, err := ui.ConfirmOperationOrdered("Setup Profile", params, "", false)
+	confirmed, err := ui.ConfirmOperationOrdered("Setup Profile", params, "", config.DryRun)
 	if err != nil || !confirmed {
 		return err
+	}
+	if config.DryRun {
+		ui.Info("[dry-run] No files downloaded or profile written")
+		return nil
 	}
 
 	// Download GGUF
 	modelDest := filepath.Join(ggufDir, modelFile)
 	if _, err := os.Stat(modelDest); err == nil {
-		info, _ := os.Stat(modelDest)
+		info, err := os.Stat(modelDest)
+		if err != nil {
+			return fmt.Errorf("cannot inspect downloaded model: %w", err)
+		}
 		if expectedSize > 0 && info.Size() != expectedSize {
 			ui.Warn(fmt.Sprintf("Existing file size mismatch — re-downloading"))
 		} else {
