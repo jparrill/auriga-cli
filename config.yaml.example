@@ -32,6 +32,7 @@ profiles:
   #   podman:
   #     model_id: halogen-qwen3.8-27b
   #     container_port: 8731
+  #     # address: 127.0.0.1  # Optional. Defaults to 0.0.0.0 on the host.
   #     health_path: /health
   #     pull_policy: missing
   #     inline:

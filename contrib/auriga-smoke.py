@@ -241,10 +241,13 @@ class Smoke:
         with open(self.binary, "rb") as binary:
             checksum = hashlib.file_digest(binary, "sha256").hexdigest()
         print(f"{version}; SHA256 {checksum}", flush=True)
+        output = self.cli("baseline-ps", "ps", config=self.config)
         if self.initial_slot_active:
-            output = self.status("baseline-ps", QWEN, "llama-server")
+            require(any(row[1:2] == ["1"] and row[3:4] == [str(self.port)] and row[6:7] == ["healthy"]
+                        and row[7:8] in (["systemd"], ["quadlet"])
+                        for row in map(str.split, output.splitlines())),
+                    "slot 1 is not healthy and managed")
         else:
-            output = self.cli("baseline-ps", "ps", config=self.config)
             self.require_empty_slot()
         require(any(row[1:2] == ["2"] and row[3:4] == [str(self.other_port)] and row[6:8] == ["healthy", "systemd"]
                     for row in map(str.split, output.splitlines())), "slot 2 is not healthy and managed")
@@ -280,7 +283,7 @@ class Smoke:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as response:
             return [entry["id"] for entry in json.load(response)["data"]]
 
-    def mapped_container(self, port, target, ipc=None):
+    def mapped_container(self, port, target, ipc=None, address="0.0.0.0"):
         ids = self.podman("ps", "--filter", "label=io.auriga.member", "--quiet").splitlines()
         require(ids, "no Auriga-managed Podman containers")
         inspected = json.loads(self.podman("container", "inspect", *ids))
@@ -289,7 +292,7 @@ class Smoke:
             ports = item["NetworkSettings"]["Ports"] or {}
             for binding in ports.get(f"{target}/tcp") or []:
                 if binding["HostPort"] == str(port):
-                    require(binding["HostIp"] == "127.0.0.1", "container API is not loopback only")
+                    require(binding["HostIp"] == address, f"container API is not published on {address}")
                     if ipc:
                         require(item["HostConfig"]["IpcMode"] == ipc, "effective IPC is wrong")
                     matched.append(item)
@@ -335,23 +338,24 @@ class Smoke:
         }
         graph["api"]["depends_on"] = ["engine"]
         graph["api"]["environment"]["UPSTREAM"] = f"http://engine:{engine_port}/v1/models"
-        graph["api"]["ports"] = [{"host_ip": "127.0.0.1", "published": host, "target": api_port}]
         common = {"model_id": "fixture-api", "container_port": api_port, "pull_policy": "never"}
         config["profiles"].update({
             "smoke-inline": {"backend": "podman", "port": host,
-                             "podman": {**common, "inline": {"service": "api", "services": graph}}},
+                             "podman": {**common, "address": "127.0.0.1",
+                                        "inline": {"service": "api", "services": graph}}},
             "smoke-compose": {"backend": "podman", "port": host,
                               "podman": {**common, "compose": {"file": compose.name, "service": "api"}}},
         })
-        self.write_yaml(compose, {"services": graph})
         self.write_yaml(path, config)
+        graph["api"]["ports"] = [{"host_ip": "0.0.0.0", "published": host, "target": api_port}]
+        self.write_yaml(compose, {"services": graph})
         self.cli("podman-preview", "--yes", "--dry-run", "profile", "switch", "smoke-compose", "--slot", 1,
                  "--persistent", config=path)
         try:
             self.cli("podman-inline", "--yes", "profile", "serve", "smoke-inline", "--slot", 1, "--daemon",
                      config=path, timeout=75)
             require(self.models(host) == ["fixture-api"], "Inline graph did not serve expected model")
-            initial = self.mapped_container(host, api_port)
+            initial = self.mapped_container(host, api_port, address="127.0.0.1")
             self.podman_pull_refusal(config, host, api_port, initial["Id"])
             self.cli("podman-compose", "--yes", "profile", "switch", "smoke-compose", "--slot", 1, "--persistent",
                      config=path, timeout=75)
@@ -392,7 +396,8 @@ class Smoke:
             workload["pull_policy"] = "always"
             self.write_yaml(fixture, config)
             self.cli("podman-always-unavailable", *args, config=fixture, timeout=75, expected_error="pull.*current")
-            require(self.mapped_container(port, target)["Id"] == original, "pull failure stopped the occupant")
+            require(self.mapped_container(port, target, address="127.0.0.1")["Id"] == original,
+                    "pull failure stopped the occupant")
         finally:
             self.podman("untag", PYTHON_IMAGE, image, check=False)
             del config["profiles"]["smoke-pull"]

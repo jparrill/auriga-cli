@@ -38,9 +38,11 @@ test "$1" = --remote=false || exit 16
 shift
 case "$1 $2" in
   'image exists') test "$PODMAN_TEST_CACHED" = yes ;;
-  'pull localhost/test:qualified')
+  'pull --quiet')
+    test "$3" = localhost/test:qualified || exit 17
     touch "$PODMAN_TEST_PULL"
-    test "$PODMAN_TEST_FAILED" != yes ;;
+    test "$PODMAN_TEST_FAILED" != yes || exit 18
+    echo ` + updated + ` ;;
   'image inspect')
     if test -f "$PODMAN_TEST_PULL"; then echo ` + updated + `; else echo ` + original + `; fi ;;
   *) exit 15 ;;
@@ -85,10 +87,81 @@ func TestQuadletLifecycle(t *testing.T) {
 		g.Expect(persisted[1].content).To(ContainSubstring("PodmanArgs=--ipc=host"))
 		g.Expect(persisted[1].content).NotTo(ContainSubstring("PublishPort"))
 		g.Expect(persisted[2].content).To(ContainSubstring("PublishPort=127.0.0.1:18090:8731/tcp"))
+		r.Spec.Address = BindHost
+		g.Expect(r.units(false)[2].content).To(ContainSubstring("PublishPort=0.0.0.0:18090:8731/tcp"))
+		g.Expect(r.endpoint().URL).To(Equal("http://127.0.0.1:18090"))
+		r.Spec.Address = "100.77.65.108"
+		g.Expect(r.units(false)[2].content).To(ContainSubstring("PublishPort=100.77.65.108:18090:8731/tcp"))
+		g.Expect(r.endpoint().URL).To(Equal("http://100.77.65.108:18090"))
 		g.Expect(persisted[2].content).To(ContainSubstring(`Exec="a b" "$$HOME" "%%h"`))
 		g.Expect(persisted[2].content).To(ContainSubstring("Pull=always"))
 		g.Expect(persisted[2].content).To(ContainSubstring("WantedBy=default.target"))
 		g.Expect(prepared[2].content).To(ContainSubstring("Image=" + strings.Repeat("b", 64) + "\nPull=never"))
 		g.Expect(prepared[2].content).NotTo(ContainSubstring("WantedBy"))
 	})
+}
+
+func TestRefreshImages(t *testing.T) {
+	tests := []struct {
+		name            string
+		changed, failed bool
+	}{
+		{"When the registry returns the running image, it should stage no restart", false, false},
+		{"When an image changes, it should stage only the new image and preserve the running recipe", true, false},
+		{"When the registry cannot be reached, it should fail with the previous image untouched", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			dir := t.TempDir()
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			original, updated := strings.Repeat("a", 64), strings.Repeat("b", 64)
+			resolved := original
+			if tt.changed {
+				resolved = updated
+			}
+			t.Setenv("PODMAN_TEST_RESOLVED", resolved)
+			if tt.failed {
+				t.Setenv("PODMAN_TEST_FAILED", "yes")
+			}
+			fixture := `#!/bin/sh
+test "$1" = --remote=false || exit 16
+shift
+case "$1 $2" in
+  'image exists') exit 0 ;;
+  'pull --quiet')
+    test "$3" = localhost/api:current || exit 17
+    test "$PODMAN_TEST_FAILED" != yes || exit 18
+    echo "sha256:$PODMAN_TEST_RESOLVED" ;;
+  *) exit 15 ;;
+esac
+`
+			g.Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte(fixture), 0700)).To(Succeed())
+			previous := Launch{record: record{
+				Persistent: true, Port: 18090, Images: []string{original},
+				Spec: Spec{Policy: "never", Address: ProbeHost, ContainerPort: 8000, Model: "api", Endpoint: "api",
+					Members: []Member{{Name: "api", Image: "localhost/api:current", Command: []string{"original"}}}},
+			}}
+			desired := previous.Spec
+			desired.Address, desired.Policy = BindHost, "always"
+			desired.Members = []Member{{Name: "api", Image: "localhost/api:current", Command: []string{"edited"}}}
+			next, err := previous.RefreshImages(t.Context(), desired)
+			g.Expect(previous.Images).To(Equal([]string{original}))
+			if tt.failed {
+				g.Expect(err).To(MatchError(ContainSubstring("pull")))
+				g.Expect(next).To(BeNil())
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			if !tt.changed {
+				g.Expect(next).To(BeNil())
+				return
+			}
+			g.Expect(next.Images).To(Equal([]string{updated}))
+			g.Expect(next.Persistent).To(BeTrue())
+			g.Expect(next.Spec.Policy).To(Equal("never"))
+			g.Expect(next.Spec.Address).To(Equal(ProbeHost))
+			g.Expect(next.Spec.Members[0].Command).To(Equal([]string{"original"}))
+		})
+	}
 }

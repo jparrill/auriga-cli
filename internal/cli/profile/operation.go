@@ -92,13 +92,13 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 	}
 	if container != nil {
 		spec := container
-		params = append(params, ui.OrderedParam{Key: "Publication", Value: fmt.Sprintf("%s:%d → %d/tcp", podman.BindHost, port, spec.ContainerPort)},
+		params = append(params, ui.OrderedParam{Key: "Publication", Value: fmt.Sprintf("%s:%d → %d/tcp", spec.Address, port, spec.ContainerPort)},
 			ui.OrderedParam{Key: "Pull policy", Value: spec.Policy})
 		for _, member := range spec.Members {
 			params = append(params, ui.OrderedParam{Key: "Image (" + member.Name + ")", Value: member.Image})
 		}
 		if config.DryRun {
-			ui.Info(fmt.Sprintf("  Podman %s: %s:%d → %d/tcp, pull=%s", spec.Mode, podman.BindHost, port, spec.ContainerPort, spec.Policy))
+			ui.Info(fmt.Sprintf("  Podman %s: %s:%d → %d/tcp, pull=%s", spec.Mode, spec.Address, port, spec.ContainerPort, spec.Policy))
 		}
 	}
 	if config.DryRun {

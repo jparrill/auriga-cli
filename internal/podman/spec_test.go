@@ -42,7 +42,7 @@ services:
     depends_on:
       engine: {condition: service_started}
     ports:
-      - {host_ip: 127.0.0.1, published: 18090, target: 8000, protocol: tcp}
+      - {host_ip: 0.0.0.0, published: 18090, target: 8000, protocol: tcp}
   engine:
     image: localhost/engine:test
   unrelated: {build: .}
@@ -107,6 +107,7 @@ services:
 			}
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(spec.Policy).To(Equal("missing"))
+			g.Expect(spec.Address).To(Equal("0.0.0.0"))
 			g.Expect(spec.Members).To(HaveLen(2))
 			g.Expect(spec.Members[0].Name).To(Equal("engine"))
 			g.Expect(spec.Members[1].Name).To(Equal("web"))

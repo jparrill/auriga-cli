@@ -7,12 +7,15 @@ chat completions for benchmarks and performance measurements.
 
 The shared slot defines the **host port** (default `8090` or `8091`).
 `profiles.<name>.port` optionally pins a profile to that port.
-`podman.container_port` sets the **container** side. For example, a vLLM
-image serving internally on `8000` can be reached at `127.0.0.1:8091`.
+`podman.container_port` sets the **container** side. By default Podman
+publishes on `0.0.0.0` (all IPv4 interfaces). For a local-only workload
+set `podman.address: 127.0.0.1`; an IPv4 address assigned on the host
+restricts publication to that address. For example, a vLLM image serving
+internally on `8000` can be reached through host port `8091`.
 To use `18090` on the host instead of `8090`, set
 `llama_server.slot_1_port: 18090` and adjust or omit the profile's port pin.
-Only the selected API is published. A different host port does not expose
-the API on LAN interfaces.
+Only the selected API is published. The bind address does not configure
+authentication in the workload.
 
 ## Launch recipes
 
@@ -55,7 +58,7 @@ for Halogen on Auriga, `ipc: host` must reach Podman explicitly.
 with service-name aliases. Use a list or `condition: service_started`.
 An API should retry its helpers until ready; optionally set `podman.health_path`
 for a workload readiness check. Only the API may declare `ports`, and the
-declaration must exactly match Auriga's loopback TCP mapping. Leave it out
+declaration must exactly match Auriga's configured address and TCP mapping. Leave it out
 to use an unpinned recipe on either slot. Fixed names, builds, host networking,
 external Compose resources and other dependency conditions are unsupported.
 Auriga imports the selected graph; unrelated services in the Compose file
@@ -69,6 +72,7 @@ auriga --dry-run profile switch halogen-qwen3.8-27b --slot 1 --persistent
 auriga profile serve halogen-qwen3.8-27b --slot 1 --daemon
 auriga profile switch halogen-qwen3.8-27b --slot 1 --persistent
 auriga show perf halogen-qwen3.8-27b
+auriga profile sync --name halogen-qwen3.8-27b
 auriga profile stop halogen-qwen3.8-27b
 ```
 
@@ -76,11 +80,19 @@ auriga profile stop halogen-qwen3.8-27b
 the configured tag on each start; it does not select a different tag or
 update a running service. A digest stays pinned. During a switch Auriga
 stages all candidate images before stopping the occupant and can restore the
-previous image IDs without re-pulling. `ps` reports the observed API image.
+previous image IDs without re-pulling. An explicit `profile sync` checks
+the registry by pulling each configured reference regardless of `pull_policy`.
+It restarts an active service only if an image ID changes. It preserves
+the running mode, bind, and other service settings; use `profile switch`
+to apply recipe changes. Inactive profiles stay stopped. `--dry-run`
+previews the sync without pulling or restarting.
 
 `--persistent` installs rootless Quadlet sources under the user's containers
-systemd configuration. The endpoint unit is linked to the user default target;
-Quadlet starts the dependencies. Unattended boot also needs the systemd user
+systemd configuration. Quadlet generates a `.service` unit, then
+`systemd --user` starts and supervises it. `ps` shows `MANAGED=quadlet` for
+that case, together with the generated unit, publication, and image.
+The endpoint unit is linked to the user default target and starts its
+dependency units. Unattended boot also needs the systemd user
 manager to start at boot (typically via linger). `profile stop` removes only
 the owned sources and containers, including the verified workload's private
 network. The images and mounted assets remain. `profile sync` does not

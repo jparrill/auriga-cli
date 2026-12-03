@@ -48,6 +48,10 @@ func Observe(ctx context.Context) []Observation {
 		if _, err := r.verify(ctx, false); err == nil && (r.Persistent || r.Containers[index] != "") {
 			o.Owned = !r.Persistent || (r.verifyUnits(ctx) == nil && r.verifyUnitSources() == nil)
 		}
+		if o.Owned {
+			o.Publication = r.publish()
+			o.ImageRef = r.Spec.Members[index].Image
+		}
 		result = append(result, o)
 	}
 	return result
@@ -102,7 +106,7 @@ func Recovery(ctx context.Context, launch, apiID string) (*Launch, error) {
 		if found, err := exists(ctx, "image", container.Image); err != nil || !found {
 			return nil, errors.New("previous Podman image is unavailable for rollback")
 		}
-		r.Images[i] = container.Image
+		r.Images[i] = normalizeImageID(container.Image)
 		for _, path := range r.Spec.Members[i].BindSources() {
 			if _, err := os.Stat(path); err != nil {
 				return nil, fmt.Errorf("not recoverable: bind source: %w", err)

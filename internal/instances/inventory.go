@@ -23,6 +23,8 @@ type Instance struct {
 	Backend, Profile, Type string
 	Model, Binary          string
 	Image                  string
+	ImageRef, Publication  string
+	ContainerName          string
 	Port, PID, Context     int
 	KV, Spec               string
 	Vision                 *bool

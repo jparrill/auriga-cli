@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,13 +18,15 @@ import (
 )
 
 const Backend = "podman"
-const BindHost = "127.0.0.1"
+const BindHost = "0.0.0.0"
+const ProbeHost = "127.0.0.1"
 
 type Settings struct {
 	ModelID       string    `yaml:"model_id"`
 	ContainerPort int       `yaml:"container_port"`
 	PullPolicy    string    `yaml:"pull_policy"`
 	HealthPath    string    `yaml:"health_path"`
+	Address       string    `yaml:"address"`
 	Inline        yaml.Node `yaml:"inline"`
 	Compose       *struct {
 		File    string `yaml:"file"`
@@ -32,9 +35,9 @@ type Settings struct {
 }
 
 type Spec struct {
-	Model, HealthPath, Policy, Mode, Endpoint string
-	ContainerPort                             int
-	Members                                   []Member // Dependencies first, endpoint last.
+	Model, HealthPath, Address, Policy, Mode, Endpoint string
+	ContainerPort                                      int
+	Members                                            []Member // Dependencies first, endpoint last.
 }
 
 type Member struct {
@@ -102,6 +105,11 @@ func Load(path, name string) (Settings, error) {
 	if s.PullPolicy == "" {
 		s.PullPolicy = "missing"
 	}
+	if s.Address == "" {
+		s.Address = BindHost
+	} else if ip := net.ParseIP(s.Address); ip == nil || ip.To4() == nil || strings.Contains(s.Address, ":") {
+		return s, errors.New("podman.address must be an IPv4 address")
+	}
 	switch s.PullPolicy {
 	case "never", "missing", "always":
 	default:
@@ -112,7 +120,10 @@ func Load(path, name string) (Settings, error) {
 
 func (s Settings) Resolve(configPath string, hostPort int) (Spec, error) {
 	spec := Spec{Model: s.ModelID, HealthPath: s.HealthPath, Policy: s.PullPolicy,
-		ContainerPort: s.ContainerPort, Mode: "inline", Endpoint: "api"}
+		ContainerPort: s.ContainerPort, Address: s.Address, Mode: "inline", Endpoint: "api"}
+	if spec.Address == "" {
+		spec.Address = BindHost
+	}
 	base := filepath.Dir(configPath)
 	nodes := map[string]yaml.Node{"api": s.Inline}
 	if s.Compose != nil {
@@ -177,7 +188,7 @@ func (s Settings) Resolve(configPath string, hostPort int) (Spec, error) {
 			}
 		}
 		delete(stack, name)
-		if err := publication(input.Ports, name == spec.Endpoint, hostPort, spec.ContainerPort); err != nil {
+		if err := publication(input.Ports, name == spec.Endpoint, spec.Address, hostPort, spec.ContainerPort); err != nil {
 			return fmt.Errorf("service %q: %w", name, err)
 		}
 		member, err := input.resolve(base, name)
@@ -347,18 +358,21 @@ func dependencies(node yaml.Node) ([]string, error) {
 	return deps, nil
 }
 
-func publication(node yaml.Node, endpoint bool, host, target int) error {
+func publication(node yaml.Node, endpoint bool, address string, host, target int) error {
 	if node.Kind == 0 {
 		return nil
 	}
 	if node.Kind == yaml.SequenceNode && len(node.Content) == 0 {
 		return nil
 	}
-	expected := fmt.Sprintf("%s:%d:%d", BindHost, host, target)
+	expected := fmt.Sprintf("%s:%d:%d", address, host, target)
 	if endpoint && node.Kind == yaml.SequenceNode && len(node.Content) == 1 {
 		entry := *node.Content[0]
-		if entry.Kind == yaml.ScalarNode && strings.TrimSuffix(entry.Value, "/tcp") == expected {
-			return nil
+		if entry.Kind == yaml.ScalarNode {
+			value := strings.TrimSuffix(entry.Value, "/tcp")
+			if value == expected || (address == BindHost && value == fmt.Sprintf("%d:%d", host, target)) {
+				return nil
+			}
 		}
 		var long struct {
 			HostIP    string `yaml:"host_ip"`
@@ -367,7 +381,8 @@ func publication(node yaml.Node, endpoint bool, host, target int) error {
 			Protocol  string `yaml:"protocol"`
 		}
 		if entry.Kind == yaml.MappingNode && decode(entry, &long) == nil &&
-			long.HostIP == BindHost && long.Published == strconv.Itoa(host) && long.Target == target &&
+			(long.HostIP == address || (long.HostIP == "" && address == BindHost)) &&
+			long.Published == strconv.Itoa(host) && long.Target == target &&
 			(long.Protocol == "" || long.Protocol == "tcp") {
 			return nil
 		}

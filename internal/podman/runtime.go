@@ -59,6 +59,7 @@ type Container struct {
 
 type Observation struct {
 	Profile, LaunchID, Unit string
+	Publication, ImageRef   string
 	Container               Container
 	Port                    int
 	Owned                   bool
@@ -66,15 +67,14 @@ type Observation struct {
 }
 
 func Prepare(ctx context.Context, spec Spec, name string, port int, persistent bool) (*Launch, error) {
-	if runtime.GOOS != "linux" {
-		return nil, errors.New("managed Podman launches require local Linux")
-	}
 	if port < 1 || port > 65535 {
 		return nil, errors.New("invalid Podman host port")
 	}
-	local, err := output(ctx, "podman", "info", "--format", "{{.Host.Security.Rootless}}")
-	if err != nil || local != "true" {
-		return nil, errors.New("managed Podman launches require an accessible rootless Podman store")
+	if err := requireRootless(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkLocalAddress(spec.Address); err != nil {
+		return nil, err
 	}
 	if persistent {
 		if _, err := output(ctx, "systemctl", "--user", "show-environment"); err != nil {
@@ -86,6 +86,34 @@ func Prepare(ctx context.Context, spec Spec, name string, port int, persistent b
 		return nil, err
 	}
 	return &Launch{record: record{Spec: spec, Profile: name, Port: port, Persistent: persistent, Env: env}}, nil
+}
+
+func checkLocalAddress(address string) error {
+	if address == BindHost || net.ParseIP(address).IsLoopback() {
+		return nil
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return fmt.Errorf("cannot verify Podman bind address: %w", err)
+	}
+	for _, local := range addrs {
+		host, _, err := net.ParseCIDR(local.String())
+		if err == nil && host.String() == address {
+			return nil
+		}
+	}
+	return fmt.Errorf("bind address %s is not assigned on this host", address)
+}
+
+func requireRootless(ctx context.Context) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("managed Podman workloads require local Linux")
+	}
+	local, err := output(ctx, "podman", "info", "--format", "{{.Host.Security.Rootless}}")
+	if err != nil || local != "true" {
+		return errors.New("managed Podman workloads require an accessible rootless Podman store")
+	}
+	return nil
 }
 
 func (s Spec) CheckFiles() error {
@@ -145,31 +173,76 @@ func (m Member) BindSources() []string {
 
 // Stage resolves all images after confirmation, before the slot is disturbed.
 func (l *Launch) Stage(ctx context.Context) error {
-	l.Images = make([]string, len(l.Spec.Members))
+	images, err := stageImages(ctx, l.Spec, false)
+	l.Images = images
+	return err
+}
+
+func SyncImages(ctx context.Context, spec Spec) error {
+	if err := requireRootless(ctx); err != nil {
+		return err
+	}
+	_, err := stageImages(ctx, spec, true)
+	return err
+}
+
+func stageImages(ctx context.Context, spec Spec, refresh bool) ([]string, error) {
+	images := make([]string, len(spec.Members))
 	cache := map[string]string{}
-	for i, member := range l.Spec.Members {
+	for i, member := range spec.Members {
 		if previous := cache[member.Image]; previous != "" {
-			l.Images[i] = previous
+			images[i] = previous
 			continue
 		}
 		exists, err := exists(ctx, "image", member.Image)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if l.Spec.Policy == "always" || (!exists && l.Spec.Policy == "missing") {
-			if _, err := output(ctx, "podman", "pull", member.Image); err != nil {
-				return fmt.Errorf("service %q: pull %s: %w", member.Name, member.Image, err)
+		var id string
+		if refresh || spec.Policy == "always" || (!exists && spec.Policy == "missing") {
+			id, err = output(ctx, "podman", "pull", "--quiet", member.Image)
+			if err != nil {
+				return nil, fmt.Errorf("service %q: pull %s: %w", member.Name, member.Image, err)
 			}
 		} else if !exists {
-			return fmt.Errorf("service %q: image %s is not local (pull_policy: never)", member.Name, member.Image)
+			return nil, fmt.Errorf("service %q: image %s is not local (pull_policy: never)", member.Name, member.Image)
+		} else {
+			id, err = output(ctx, "podman", "image", "inspect", "--format", "{{.Id}}", member.Image)
 		}
-		id, err := output(ctx, "podman", "image", "inspect", "--format", "{{.Id}}", member.Image)
 		if err != nil || !imageID.MatchString(id) {
-			return fmt.Errorf("service %q: could not resolve local image ID", member.Name)
+			return nil, fmt.Errorf("service %q: could not resolve local image ID", member.Name)
 		}
-		l.Images[i], cache[member.Image] = id, id
+		images[i], cache[member.Image] = normalizeImageID(id), normalizeImageID(id)
 	}
-	return nil
+	return images, nil
+}
+
+func normalizeImageID(id string) string { return strings.TrimPrefix(id, "sha256:") }
+
+// RefreshImages reuses the saved runtime and applies only new image references.
+// The caller holds the slot lock and passes the verified running image IDs.
+func (l *Launch) RefreshImages(ctx context.Context, desired Spec) (*Launch, error) {
+	next := &Launch{record: l.record}
+	next.Spec.Members = slices.Clone(l.Spec.Members)
+	if l.Spec.Endpoint != desired.Endpoint || l.Spec.Model != desired.Model ||
+		l.Spec.ContainerPort != desired.ContainerPort || len(l.Spec.Members) != len(desired.Members) {
+		return nil, errors.New("service topology or endpoint changed; use profile switch")
+	}
+	for i, member := range desired.Members {
+		if next.Spec.Members[i].Name != member.Name {
+			return nil, errors.New("service topology changed; use profile switch")
+		}
+		next.Spec.Members[i].Image = member.Image
+	}
+	images, err := stageImages(ctx, next.Spec, true)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Equal(images, l.Images) {
+		return nil, nil
+	}
+	next.Images = images
+	return next, nil
 }
 
 func (l *Launch) Start(ctx context.Context) (result error) {
@@ -314,11 +387,23 @@ func envName(i, j int) string      { return fmt.Sprintf("env-%d-%d", i, j) }
 func (r record) name(i int) string { return fmt.Sprintf("auriga-podman-%d-%s-%d", r.Port, r.ID, i) }
 func (r record) network() string   { return fmt.Sprintf("auriga-podman-%d-%s", r.Port, r.ID) }
 func (r record) publish() string {
-	return fmt.Sprintf("%s:%d:%d/tcp", BindHost, r.Port, r.Spec.ContainerPort)
+	return fmt.Sprintf("%s:%d:%d/tcp", r.bindHost(), r.Port, r.Spec.ContainerPort)
 }
+
+func (r record) bindHost() string {
+	if r.Spec.Address == "" {
+		return ProbeHost // Existing launch records used loopback publication.
+	}
+	return r.Spec.Address
+}
+
 func (r record) endpoint() inference.Endpoint {
+	host := r.bindHost()
+	if host == BindHost {
+		host = ProbeHost
+	}
 	return inference.Endpoint{Backend: Backend, Model: r.Spec.Model, HealthPath: r.Spec.HealthPath,
-		URL: "http://" + net.JoinHostPort(BindHost, strconv.Itoa(r.Port))}
+		URL: "http://" + net.JoinHostPort(host, strconv.Itoa(r.Port))}
 }
 
 func stateRoot() (string, error) {
@@ -423,7 +508,7 @@ func (r record) verify(ctx context.Context, exact bool) ([]Container, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !r.matches(c, i) || !c.State.Running || (exact && strings.TrimPrefix(c.Image, "sha256:") != strings.TrimPrefix(r.Images[i], "sha256:")) {
+		if !r.matches(c, i) || !c.State.Running || (exact && normalizeImageID(c.Image) != normalizeImageID(r.Images[i])) {
 			return nil, fmt.Errorf("service %q is not running with its verified launch identity", member.Name)
 		}
 		if member.IPC != "" && c.HostConfig.IpcMode != member.IPC {
@@ -431,7 +516,7 @@ func (r record) verify(ctx context.Context, exact bool) ([]Container, error) {
 		}
 		if member.Name == r.Spec.Endpoint {
 			mapping := c.NetworkSettings.Ports[fmt.Sprintf("%d/tcp", r.Spec.ContainerPort)]
-			if len(mapping) != 1 || mapping[0].HostIP != BindHost || mapping[0].HostPort != strconv.Itoa(r.Port) {
+			if len(mapping) != 1 || mapping[0].HostIP != r.bindHost() || mapping[0].HostPort != strconv.Itoa(r.Port) {
 				return nil, errors.New("unexpected API port mapping")
 			}
 		}

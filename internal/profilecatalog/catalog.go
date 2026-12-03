@@ -90,9 +90,8 @@ func List(settings *viper.Viper) []Profile {
 			p.Port = config.ConfiguredSlotPort(settings, 1)
 		}
 		if p.Backend == podman.Backend {
-			p.Metadata = Metadata{Binary: "podman", BindHost: podman.BindHost}
 			input, err := podman.Load(settings.ConfigFileUsed(), name)
-			p.Model = input.ModelID
+			p.Metadata = Metadata{Binary: "podman", BindHost: input.Address, Model: input.ModelID}
 			if err != nil {
 				p.Diagnostics = append(p.Diagnostics, fmt.Errorf("profile %q: %w", name, err))
 			} else {

@@ -84,8 +84,23 @@ func runShowConfig(out, warnings io.Writer) error {
 		}
 		if profile.Podman != nil {
 			port := ui.FormatPort(profile.Port)
-			endpoints = append(endpoints, endpoint{Service: "podman (" + profile.Name + ")", Type: profile.Type, Port: port,
-				Local: "http://" + net.JoinHostPort(podman.BindHost, port) + "/v1", LAN: "-", TS: "-"})
+			row := endpoint{Service: "podman (" + profile.Name + ")", Type: profile.Type, Port: port,
+				Local: "-", LAN: "-", TS: "-"}
+			switch profile.BindHost {
+			case podman.BindHost:
+				row.Local, row.LAN, row.TS = formatURL(podman.ProbeHost, port), formatURL(lanIP, port), formatURL(tsIP, port)
+			case podman.ProbeHost:
+				row.Local = formatURL(podman.ProbeHost, port)
+			default:
+				row.Service += " @ " + profile.BindHost
+				if profile.BindHost == lanIP {
+					row.LAN = formatURL(lanIP, port)
+				}
+				if profile.BindHost == tsIP {
+					row.TS = formatURL(tsIP, port)
+				}
+			}
+			endpoints = append(endpoints, row)
 			continue
 		}
 		if profile.Port <= 0 || seenPorts[profile.Port] {
@@ -144,7 +159,7 @@ func printProfileDetails(out *bytes.Buffer, profiles []profilecatalog.Profile) {
 		}
 		for _, member := range spec.Members {
 			fmt.Fprintf(out, "  %s: %s:%d → %d/tcp, pull=%s, %s=%s\n",
-				profile.Name, podman.BindHost, profile.Port, spec.ContainerPort, spec.Policy, member.Name, member.Image)
+				profile.Name, spec.Address, profile.Port, spec.ContainerPort, spec.Policy, member.Name, member.Image)
 		}
 	}
 }

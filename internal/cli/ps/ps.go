@@ -25,19 +25,20 @@ import (
 )
 
 type processInfo struct {
-	Component string
-	Status    string
-	PID       string
-	Port      string
-	Model     string
-	Extra     string
-	Profile   string
-	ModelType string
-	Managed   string
-	Health    string
-	SpecType  string
-	Binary    string
-	Image     string
+	Component                              string
+	Status                                 string
+	PID                                    string
+	Port                                   string
+	Model                                  string
+	Extra                                  string
+	Profile                                string
+	ModelType                              string
+	Managed                                string
+	Health                                 string
+	SpecType                               string
+	Binary                                 string
+	Image                                  string
+	ImageRef, Publication, Container, Unit string
 }
 
 func NewPsCmd() *cobra.Command {
@@ -130,8 +131,22 @@ func printLlamaServerDetail(procs []processInfo) {
 	}
 	tbl.Print()
 	for _, s := range servers {
-		if s.Image != "" {
-			fmt.Printf("  %s (port %s) image: %s\n", s.Profile, s.Port, s.Image)
+		if s.Component != podman.Backend || s.Container == "" {
+			continue
+		}
+		fmt.Printf("  %s: container=%s", s.Profile, s.Container)
+		if s.Publication != "" {
+			fmt.Printf("  publish=%s", s.Publication)
+		}
+		if s.Unit != "" {
+			fmt.Printf("  systemd --user: %s", s.Unit)
+		}
+		fmt.Println()
+		if s.ImageRef != "" {
+			fmt.Printf("    image: %s\n", s.ImageRef)
+		}
+		if s.Image != "" && !strings.HasSuffix(s.ImageRef, "@"+s.Image) {
+			fmt.Printf("    running image: %s\n", s.Image)
 		}
 	}
 }
@@ -158,9 +173,14 @@ func statusRow(instance instances.Instance) processInfo {
 	if instance.Health == "inactive" {
 		status = "stopped"
 	}
+	unit := ""
+	if instance.Owner != nil {
+		unit = instance.Owner.Unit
+	}
 	return processInfo{
 		Component: instance.Backend, Status: status, PID: ui.FormatPort(instance.PID),
 		Port: ui.FormatPort(instance.Port), Model: ui.ValueOrDash(instance.Model), Binary: instance.Binary, Image: instance.Image,
+		ImageRef: instance.ImageRef, Publication: instance.Publication, Container: instance.ContainerName, Unit: unit,
 		Profile: ui.ValueOrDash(instance.Profile), ModelType: ui.ValueOrDash(instance.Type),
 		Managed: ui.ValueOrDash(instance.Management), Health: ui.ValueOrDash(instance.Health),
 		SpecType: instance.Spec, Extra: inferenceDetails(ui.FormatPort(instance.Context), instance.KV, vision, instance.Spec),
