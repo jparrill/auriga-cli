@@ -114,12 +114,13 @@ func runProfileValidate() error {
 	schemaChecks := validateConfigSchema(profiles)
 	schemaTbl := ui.NewTable("Config Schema", "STATUS", "KEY", "DETAIL")
 	for _, c := range schemaChecks {
-		status := ui.SuccessStyle.Render("✓")
-		if c.Status == "missing" {
-			status = ui.ErrorStyle.Render("✗")
+		status := "ok"
+		switch c.Status {
+		case "missing":
+			status = "missing"
 			hasErrors = true
-		} else if c.Status == "recommended" {
-			status = ui.WarningStyle.Render("⚠")
+		case "recommended":
+			status = "warning"
 		}
 		schemaTbl.AddRow(status, c.Key, c.Detail)
 	}
@@ -127,7 +128,6 @@ func runProfileValidate() error {
 
 	if len(profiles) == 0 {
 		ui.Warn("No profiles configured")
-		printLegend()
 		return nil
 	}
 
@@ -152,16 +152,16 @@ func runProfileValidate() error {
 
 	profileTbl := ui.NewTable("Profiles", "STATUS", "PROFILE", "TYPE", "CTX", "SPEC", "MEMORY")
 	for _, v := range validations {
-		status := ui.SuccessStyle.Render("✓")
+		status := "ok"
 		if len(v.Errors) > 0 {
-			status = ui.ErrorStyle.Render("✗")
+			status = "error"
 		} else if len(v.Warnings) > 0 {
-			status = ui.WarningStyle.Render("⚠")
+			status = "warning"
 		}
 
 		ctxCol := "-"
 		if v.CtxMax > 0 {
-			ctxCol = fmt.Sprintf("%dk/%dk", v.CtxSize/1024, v.CtxMax/1024)
+			ctxCol = ui.FormatContext(v.CtxSize) + "/" + ui.FormatContext(v.CtxMax)
 		}
 
 		memCol := "-"
@@ -169,12 +169,7 @@ func runProfileValidate() error {
 			memCol = ui.FormatGiB(v.TotalEst)
 		}
 
-		specCol := "-"
-		if v.SpecType != "" {
-			specCol = ui.SuccessStyle.Render(v.SpecType)
-		}
-
-		profileTbl.AddRow(status, v.Name, v.Type, ctxCol, specCol, memCol)
+		profileTbl.AddRow(status, v.Name, v.Type, ctxCol, ui.ValueOrDash(v.SpecType), memCol)
 	}
 	profileTbl.Print()
 
@@ -189,12 +184,13 @@ func runProfileValidate() error {
 					continue
 				}
 				fit := assessGTTFit(gtt, a.TotalEst, b.TotalEst)
-				status := ui.SuccessStyle.Render("✓")
-				if fit.Status == gttFitError {
-					status = ui.ErrorStyle.Render("✗")
+				status := "ok"
+				switch fit.Status {
+				case gttFitError:
+					status = "error"
 					hasErrors = true
-				} else if fit.Status == gttFitWarning {
-					status = ui.WarningStyle.Render("⚠")
+				case gttFitWarning:
+					status = "warning"
 				}
 				dualTbl.AddRow(
 					status,
@@ -209,31 +205,21 @@ func runProfileValidate() error {
 		dualTbl.Print()
 	} else if gtt == 0 {
 		ui.Warn("GTT not available — skipping dual-instance checks")
-		fmt.Println()
 	}
 
 	// --- Issues summary ---
-	var hasIssues bool
+	issues := ui.NewTable("Issues", "STATUS", "PROFILE", "DETAIL")
 	for _, v := range validations {
-		if len(v.Errors) > 0 || len(v.Warnings) > 0 {
-			hasIssues = true
-			break
+		for _, e := range v.Errors {
+			issues.AddRow("error", v.Name, e)
+		}
+		for _, w := range v.Warnings {
+			issues.AddRow("warning", v.Name, w)
 		}
 	}
-	if hasIssues {
-		fmt.Printf("  %s\n", ui.BoldStyle.Render("Issues"))
-		for _, v := range validations {
-			for _, e := range v.Errors {
-				fmt.Printf("  %s %s: %s\n", ui.ErrorStyle.Render("✗"), v.Name, e)
-			}
-			for _, w := range v.Warnings {
-				fmt.Printf("  %s %s: %s\n", ui.WarningStyle.Render("⚠"), v.Name, w)
-			}
-		}
-		fmt.Println()
+	if len(issues.Rows) > 0 {
+		issues.Print()
 	}
-
-	printLegend()
 
 	if hasErrors {
 		return fmt.Errorf("validation found errors")
@@ -313,13 +299,6 @@ func validateConfigSchema(profiles map[string]any) []configCheck {
 	}
 
 	return checks
-}
-
-func printLegend() {
-	fmt.Printf("  %s = ok   %s = warning   %s = error\n\n",
-		ui.SuccessStyle.Render("✓"),
-		ui.WarningStyle.Render("⚠"),
-		ui.ErrorStyle.Render("✗"))
 }
 
 func validateProfile(name, ggufDir string) profileValidation {

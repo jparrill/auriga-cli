@@ -1,7 +1,6 @@
 package show
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -80,7 +79,7 @@ func runShowConfig(out, warnings io.Writer) error {
 	profiles := profilecatalog.List(viper.GetViper())
 	for _, profile := range profiles {
 		for _, diagnostic := range profile.Diagnostics {
-			_, _ = fmt.Fprintf(warnings, "  %s %v\n", ui.WarningStyle.Render("⚠"), diagnostic)
+			_ = ui.Message(warnings, "Warning", diagnostic.Error())
 		}
 		if profile.Podman != nil {
 			port := ui.FormatPort(profile.Port)
@@ -122,23 +121,23 @@ func runShowConfig(out, warnings io.Writer) error {
 
 	tbl := ui.NewTable("Connection URLs", "SERVICE", "TYPE", "PORT", "LOCALHOST", "LAN", "TAILSCALE")
 	for _, e := range endpoints {
-		tbl.AddRow(e.Service, e.Type, e.Port, e.Local, e.LAN, e.TS)
+		tbl.AddRow(e.Service, e.Type, e.Port, ui.StyleEndpoint(e.Local), ui.StyleEndpoint(e.LAN), ui.StyleEndpoint(e.TS))
 	}
-	var output bytes.Buffer
-	_ = tbl.PrintTo(&output)
-	output.WriteByte('\n')
-	printProfileDetails(&output, profiles)
-	output.WriteByte('\n')
-	printAPIEndpoints(&output, slot1Port, slot2Port, lanIP, tsIP)
-	output.WriteByte('\n')
-	printClientExamples(&output, slot1Port, slot2Port, lanIP, tsIP)
-	_, err := output.WriteTo(out)
-	return err
+	if err := tbl.PrintTo(out); err != nil {
+		return err
+	}
+	if err := printProfileDetails(out, profiles); err != nil {
+		return err
+	}
+	if err := printAPIEndpoints(out, slot1Port, slot2Port, lanIP, tsIP); err != nil {
+		return err
+	}
+	return printClientExamples(out, slot1Port, slot2Port, lanIP, tsIP)
 }
 
-func printProfileDetails(out *bytes.Buffer, profiles []profilecatalog.Profile) {
+func printProfileDetails(out io.Writer, profiles []profilecatalog.Profile) error {
 	if len(profiles) == 0 {
-		return
+		return nil
 	}
 
 	tbl := ui.NewTable("Profile Configuration", "PROFILE", "TYPE", "PORT", "MODEL", "VISION", "FLAGS", "BIN")
@@ -147,21 +146,34 @@ func printProfileDetails(out *bytes.Buffer, profiles []profilecatalog.Profile) {
 			ui.ValueOrDash(profile.Model), ui.FormatVision(profile.Vision), summarizeFlags(profile.Flags),
 			ui.ValueOrDash(profile.Binary))
 	}
-	_ = tbl.PrintTo(out)
+	if err := tbl.PrintTo(out); err != nil {
+		return err
+	}
+	podmanTable := ui.NewTable("Podman publications", "PROFILE", "PUBLISHED", "PULL", "MEMBER", "IMAGE")
+	issues := ui.NewTable("Podman configuration issues", "PROFILE", "STATUS", "DETAIL")
 	for _, profile := range profiles {
 		if profile.Podman == nil {
 			continue
 		}
 		spec, err := profile.Podman.Resolve(viper.ConfigFileUsed(), profile.Port)
 		if err != nil {
-			fmt.Fprintf(out, "  %s: %v\n", profile.Name, err)
+			issues.AddRow(profile.Name, "warning", err.Error())
 			continue
 		}
 		for _, member := range spec.Members {
-			fmt.Fprintf(out, "  %s: %s:%d → %d/tcp, pull=%s, %s=%s\n",
-				profile.Name, spec.Address, profile.Port, spec.ContainerPort, spec.Policy, member.Name, member.Image)
+			publication := ui.FormatPublication(fmt.Sprintf("%s:%d:%d/tcp", spec.Address, profile.Port, spec.ContainerPort))
+			podmanTable.AddRow(profile.Name, publication, spec.Policy, member.Name, member.Image)
 		}
 	}
+	if len(podmanTable.Rows) > 0 {
+		if err := podmanTable.PrintTo(out); err != nil {
+			return err
+		}
+	}
+	if len(issues.Rows) > 0 {
+		return issues.PrintTo(out)
+	}
+	return nil
 }
 
 func summarizeFlags(flags []string) string {
@@ -217,30 +229,30 @@ func detectModelTypeShow(modelName string) string {
 	return llamaserver.ModelTypeFromName(modelName)
 }
 
-func printAPIEndpoints(out *bytes.Buffer, slot1Port, slot2Port, lanIP, tsIP string) {
+func printAPIEndpoints(out io.Writer, slot1Port, slot2Port, lanIP, tsIP string) error {
 	host := bestRemoteIP(lanIP, tsIP)
 
 	tbl := ui.NewTable("OpenAI-Compatible API", "SERVICE", "ENDPOINT")
-	tbl.AddRow("Ollama", fmt.Sprintf("http://%s:11434/v1", host))
-	tbl.AddRow("Inference (slot-1)", fmt.Sprintf("http://%s:%s/v1", host, slot1Port))
+	tbl.AddRow("Ollama", ui.StyleEndpoint(fmt.Sprintf("http://%s:11434/v1", host)))
+	tbl.AddRow("Inference (slot-1)", ui.StyleEndpoint(fmt.Sprintf("http://%s:%s/v1", host, slot1Port)))
 	if slot1Port != slot2Port {
-		tbl.AddRow("Inference (slot-2)", fmt.Sprintf("http://%s:%s/v1", host, slot2Port))
+		tbl.AddRow("Inference (slot-2)", ui.StyleEndpoint(fmt.Sprintf("http://%s:%s/v1", host, slot2Port)))
 	}
-	_ = tbl.PrintTo(out)
+	return tbl.PrintTo(out)
 }
 
-func printClientExamples(out *bytes.Buffer, slot1Port, slot2Port, lanIP, tsIP string) {
+func printClientExamples(out io.Writer, slot1Port, slot2Port, lanIP, tsIP string) error {
 	host := bestRemoteIP(lanIP, tsIP)
-
-	fmt.Fprintf(out, "  %s OpenCode / other clients:\n", ui.InfoStyle.Render("→"))
-	fmt.Fprintln(out, "  # Ollama (OpenAI-compatible)")
-	fmt.Fprintf(out, "  OPENAI_API_BASE=http://%s:11434/v1 OPENAI_API_KEY=unused\n", host)
-	fmt.Fprintln(out, "  # Inference slot-1 (use the running backend's host and credentials)")
-	fmt.Fprintf(out, "  OPENAI_API_BASE=http://%s:%s/v1\n", host, slot1Port)
-	if slot1Port != slot2Port {
-		fmt.Fprintln(out, "  # Inference slot-2 (use the running backend's host and credentials)")
-		fmt.Fprintf(out, "  OPENAI_API_BASE=http://%s:%s/v1\n", host, slot2Port)
+	fields := []ui.OrderedParam{
+		{Key: "Ollama", Value: "OPENAI_API_BASE=" + ui.StyleEndpoint(fmt.Sprintf("http://%s:11434/v1", host)) + " OPENAI_API_KEY=unused"},
+		{Key: "Slot 1", Value: "OPENAI_API_BASE=" + ui.StyleEndpoint(fmt.Sprintf("http://%s:%s/v1", host, slot1Port))},
 	}
+	if slot1Port != slot2Port {
+		fields = append(fields, ui.OrderedParam{Key: "Slot 2", Value: "OPENAI_API_BASE=" + ui.StyleEndpoint(fmt.Sprintf("http://%s:%s/v1", host, slot2Port))})
+	}
+	width := ui.TerminalWidth(out)
+	body := ui.FieldLines(ui.PanelBodyWidth(width), fields...) + "\n\nUse the running backend's host and credentials for inference slots."
+	return ui.PrintPanel(out, width, "OpenCode and other clients", body)
 }
 
 func detectLANIP() string {

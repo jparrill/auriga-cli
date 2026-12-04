@@ -205,6 +205,49 @@ func observeEndpoint(ctx context.Context, p *Instance) inference.Endpoint {
 
 type llamaObserver struct{}
 
+func (p process) llamaKV() string {
+	defaultType := "unknown"
+	var environment string
+	if p.exactArgs {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", p.pid))
+		if err == nil {
+			environment = string(data)
+			// llama-server defaults both sides to f16 (llama.cpp common_params).
+			// A custom executable or an unreadable environment may have other defaults.
+			if strings.HasPrefix(filepath.Base(p.args[0]), "llama-server") {
+				defaultType = "f16"
+			}
+		}
+	}
+	return llamaKVTypes(p.args, environment, defaultType)
+}
+
+func llamaKVTypes(args []string, environment, defaultType string) string {
+	k, v := defaultType, defaultType
+	for entry := range strings.SplitSeq(environment, "\x00") {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || value == "" {
+			continue
+		}
+		switch key {
+		case "LLAMA_ARG_CACHE_TYPE_K":
+			k = value
+		case "LLAMA_ARG_CACHE_TYPE_V":
+			v = value
+		}
+	}
+	if value := Flag(args, "-ctk", "--cache-type-k"); value != "" {
+		k = value
+	}
+	if value := Flag(args, "-ctv", "--cache-type-v"); value != "" {
+		v = value
+	}
+	if k == "unknown" && v == "unknown" {
+		return "unknown"
+	}
+	return k + "/" + v
+}
+
 func llamaProcesses(ctx context.Context) ([]process, error) {
 	knownBins := llamaserver.AllBinPaths()
 	patterns := []string{"llama-server"}
@@ -299,7 +342,7 @@ func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
 		port := positiveInt(Flag(proc.args, "--port"))
 		p := Instance{
 			Backend: "llama-server", PID: proc.pid, Port: port, Model: filepath.Base(model), Binary: filepath.Base(bin),
-			Context: positiveInt(Flag(proc.args, "--ctx-size")), KV: Flag(proc.args, "--cache-type-k"), Vision: &vision, Spec: spec,
+			Context: positiveInt(Flag(proc.args, "--ctx-size")), KV: proc.llamaKV(), Vision: &vision, Spec: spec,
 		}
 		s.identifyDirect(ctx, &p, model)
 		result = append(result, p)

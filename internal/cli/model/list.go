@@ -50,7 +50,6 @@ func runModelList(backend string) error {
 
 func listOllamaModels() {
 	host := viper.GetString("ollama.host")
-	fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Ollama Models ("+host+")"))
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Get(host + "/api/tags")
@@ -68,8 +67,7 @@ func listOllamaModels() {
 
 	tbl := ui.NewTable(fmt.Sprintf("Ollama Models (%s)", host), "MODEL", "SIZE")
 	for _, m := range tags.Models {
-		sizeGB := float64(m.Size) / (1024 * 1024 * 1024)
-		tbl.AddRow(m.Name, fmt.Sprintf("%.1f GB", sizeGB))
+		tbl.AddRow(m.Name, ui.FormatGiB(m.Size))
 	}
 	tbl.Print()
 }
@@ -84,14 +82,17 @@ func listGGUFModels() {
 		return
 	}
 
-	tbl := ui.NewTable(fmt.Sprintf("GGUF Models (%s)", ggufDir), "FILE", "SIZE")
+	tbl := ui.NewTable(fmt.Sprintf("GGUF Models (%s)", ggufDir), "MODEL", "SIZE")
 	for _, e := range dirEntries {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".gguf" {
 			continue
 		}
-		info, _ := e.Info()
-		sizeGB := float64(info.Size()) / (1024 * 1024 * 1024)
-		tbl.AddRow(e.Name(), fmt.Sprintf("%.1f GB", sizeGB))
+		info, err := e.Info()
+		if err != nil {
+			ui.Warn(err.Error())
+			continue
+		}
+		tbl.AddRow(e.Name(), ui.FormatGiB(info.Size()))
 	}
 	tbl.Print()
 
@@ -106,9 +107,13 @@ func listGGUFModels() {
 		if e.IsDir() {
 			continue
 		}
-		info, _ := e.Info()
+		info, err := e.Info()
+		if err != nil {
+			ui.Warn(err.Error())
+			continue
+		}
 		sizeMB := float64(info.Size()) / (1024 * 1024)
-		projTbl.AddRow(e.Name(), fmt.Sprintf("%.0f MB", sizeMB))
+		projTbl.AddRow(e.Name(), fmt.Sprintf("%.0f MiB", sizeMB))
 	}
 	projTbl.Print()
 }

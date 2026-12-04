@@ -79,7 +79,9 @@ func TestPrintSummary(t *testing.T) {
 					t.Errorf("PrintSummary panicked: %v", r)
 				}
 			}()
-			PrintSummary(tt.results)
+			if err := PrintSummary(os.Stdout, tt.results); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }

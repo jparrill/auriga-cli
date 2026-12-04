@@ -16,36 +16,37 @@ import (
 
 func TestLlamaDetails(t *testing.T) {
 	tests := []struct {
-		name, flags, spec, details string
+		name, flags, spec string
+		details           []string
 	}{
 		{
 			name:  "When MTP runs with vision, it should show ordered explicit details",
 			flags: "--ctx-size 131072 --cache-type-k q4_0 --mmproj /models/vision.gguf --spec-type draft-mtp",
-			spec:  "mtp", details: "ctx:131072 kv:q4_0 vision:true spec:mtp",
+			spec:  "mtp", details: []string{"128K", "q4_0/unknown", "mtp", "yes"},
 		},
 		{
 			name:  "When DSpark uses an external drafter, it should show its type without the filename",
-			flags: "--ctx-size 65536 --cache-type-k q8_0 --spec-type draft-dspark --model-draft /models/dspark-Inkling.gguf",
-			spec:  "dspark", details: "ctx:65536 kv:q8_0 vision:false spec:dspark",
+			flags: "--ctx-size 65536 --cache-type-k q8_0 --cache-type-v q8_0 --spec-type draft-dspark --model-draft /models/dspark-Inkling.gguf",
+			spec:  "dspark", details: []string{"64K", "q8_0/q8_0", "dspark", "no"},
 		},
 		{
 			name:  "When DFlash uses equals-form flags, it should preserve its type without the filename",
-			flags: "--ctx-size=65536 --cache-type-k=q8_0 --spec-type=draft-dflash --model-draft=/models/DFlash.gguf",
-			spec:  "dflash", details: "ctx:65536 kv:q8_0 vision:false spec:dflash",
+			flags: "--ctx-size=65536 --cache-type-k=q8_0 --cache-type-v=q4_0 --spec-type=draft-dflash --model-draft=/models/DFlash.gguf",
+			spec:  "dflash", details: []string{"64K", "q8_0/q4_0", "dflash", "no"},
 		},
 		{
 			name:  "When no speculative decoding runs, it should not report an inactive configured adapter",
-			flags: "--ctx-size 65536", details: "ctx:65536 kv:- vision:false spec:-",
+			flags: "--ctx-size 65536", details: []string{"64K", "unknown", "-", "no"},
 		},
 		{
 			name:  "When an untyped external drafter runs, it should not invent a DFlash adapter",
 			flags: "--model-draft /models/small.gguf",
-			spec:  "draft", details: "ctx:- kv:- vision:false spec:draft",
+			spec:  "draft", details: []string{"-", "unknown", "draft", "no"},
 		},
 		{
 			name:  "When MTP uses an external drafter, it should report MTP as its type",
 			flags: "--spec-type draft-mtp --model-draft /models/mtp-gemma.gguf",
-			spec:  "mtp", details: "ctx:- kv:- vision:false spec:mtp",
+			spec:  "mtp", details: []string{"-", "unknown", "mtp", "no"},
 		},
 	}
 	for _, tt := range tests {
@@ -64,7 +65,7 @@ func TestLlamaDetails(t *testing.T) {
 			defer srv.Close()
 			_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
 			g.Expect(err).NotTo(HaveOccurred())
-			t.Setenv("PROCESS_LINE", fmt.Sprintf("123 /bin/llama-server -m /models/model.gguf --port %s %s", port, tt.flags))
+			t.Setenv("PROCESS_LINE", fmt.Sprintf("999999999 /bin/llama-server -m /models/model.gguf --port %s %s", port, tt.flags))
 			viper.Set("llama_server.bin", "/bin/llama-server")
 			viper.Set("llama_server.host", srv.URL)
 			viper.Set("profiles.original.model", "model.gguf")
@@ -73,23 +74,25 @@ func TestLlamaDetails(t *testing.T) {
 			procs := instances.Observe(t.Context()).Instances
 			g.Expect(procs).To(HaveLen(1))
 			g.Expect(procs[0].Spec).To(Equal(tt.spec))
-			g.Expect(statusRow(procs[0]).Extra).To(Equal(tt.details))
+			ctx, kv, spec, vision := inferenceSettings(statusRow(procs[0]))
+			g.Expect([]string{ctx, kv, spec, vision}).To(Equal(tt.details))
 		})
 	}
 }
 
 func TestVLLMDetails(t *testing.T) {
 	tests := []struct {
-		name, details string
-		container     bool
+		name      string
+		details   []string
+		container bool
 	}{
 		{
 			name:    "When native vLLM exposes context and KV flags, it should use the shared detail order without guessing vision or speculation",
-			details: "ctx:65536 kv:fp8 vision:- spec:-",
+			details: []string{"64K", "fp8", "-", "-"},
 		},
 		{
 			name:      "When container settings are unknown, it should preserve their positions without inventing values",
-			container: true, details: "ctx:- kv:- vision:- spec:-",
+			container: true, details: []string{"-", "-", "-", "-"},
 		},
 	}
 	for _, tt := range tests {
@@ -122,7 +125,8 @@ func TestVLLMDetails(t *testing.T) {
 			}
 			procs := instances.Observe(t.Context()).Instances
 			g.Expect(procs).To(HaveLen(1))
-			g.Expect(statusRow(procs[0]).Extra).To(Equal(tt.details))
+			ctx, kv, spec, vision := inferenceSettings(statusRow(procs[0]))
+			g.Expect([]string{ctx, kv, spec, vision}).To(Equal(tt.details))
 		})
 	}
 }

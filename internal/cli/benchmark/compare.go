@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -26,7 +27,7 @@ Examples:
   auriga benchmark compare 2026-07-12_0900 2026-07-12_1400`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBenchmarkCompare(args[0], args[1])
+			return runBenchmarkCompare(cmd.OutOrStdout(), args[0], args[1])
 		},
 	}
 
@@ -41,7 +42,7 @@ type comparisonRow struct {
 	resultB *bench.Result
 }
 
-func runBenchmarkCompare(runA, runB string) error {
+func runBenchmarkCompare(out io.Writer, runA, runB string) error {
 	resultsDir := config.ExpandHome(viper.GetString("benchmark.results_dir"))
 
 	dirA := resolveRunDir(resultsDir, runA)
@@ -63,8 +64,7 @@ func runBenchmarkCompare(runA, runB string) error {
 	}
 
 	rows := buildComparison(resultsA, resultsB)
-	printComparison(rows, filepath.Base(dirA), filepath.Base(dirB))
-	return nil
+	return printComparison(out, rows, filepath.Base(dirA), filepath.Base(dirB))
 }
 
 func resultKey(r bench.Result) string {
@@ -140,9 +140,9 @@ func passSymbol(r *bench.Result) string {
 		return ui.MutedStyle.Render("—")
 	}
 	if r.Success {
-		return ui.SuccessStyle.Render("✓")
+		return ui.StatusText("passed")
 	}
-	return ui.ErrorStyle.Render("✗")
+	return ui.StatusText("failed")
 }
 
 func timeStr(r *bench.Result) string {
@@ -182,9 +182,6 @@ func profileLabel(runName, suite string, result *bench.Result) string {
 	name = regexp.MustCompile(`-\d{4}-\d{2}-\d{2}_\d{4}$`).ReplaceAllString(name, "")
 	if name == filepath.Base(runName) && result != nil {
 		name = strings.TrimSuffix(filepath.Base(result.Model), filepath.Ext(result.Model))
-	}
-	if len(name) > 28 {
-		return name[:25] + "..."
 	}
 	return name
 }
@@ -231,35 +228,31 @@ func winner(row comparisonRow, profileA, profileB string) string {
 	return fmt.Sprintf("%s (%s)", profileB, formatDuration(row.resultB.Duration-row.resultA.Duration, true))
 }
 
-func profileCell(name string, style lipgloss.Style, width int) string {
-	return style.Render(name) + strings.Repeat(" ", width-len(name))
-}
-
-func printComparison(rows []comparisonRow, nameA, nameB string) {
+func printComparison(out io.Writer, rows []comparisonRow, nameA, nameB string) error {
 	if len(rows) == 0 {
-		ui.Info("No results to compare")
-		return
+		return ui.Message(out, "", "No results to compare")
 	}
 
-	fmt.Printf("\n  %s\n\n", ui.BoldStyle.Render(fmt.Sprintf("Comparing: %s  vs  %s", nameA, nameB)))
+	if err := ui.PrintFields(out, "Benchmark comparison", ui.OrderedParam{Key: "Run A", Value: nameA},
+		ui.OrderedParam{Key: "Run B", Value: nameB}); err != nil {
+		return err
+	}
 
 	profileA := comparisonProfile(rows, nameA, true)
 	profileB := comparisonProfile(rows, nameB, false)
-	tbl := ui.NewTable("Per-problem comparison", "BENCHMARK", "TASK", profileA, profileB, "WINNER")
-	for _, row := range rows {
-		task := row.taskID
-		if len(task) > 25 {
-			task = task[:25]
-		}
-
-		tbl.AddRow(row.suite, task, resultStr(row.resultA), resultStr(row.resultB), winner(row, profileA, profileB))
+	if err := printComparisonSummary(out, rows, profileA, profileB); err != nil {
+		return err
 	}
-	tbl.Print()
 
-	printComparisonSummary(rows, nameA, nameB)
+	tbl := ui.NewTable("Per-problem comparison", "BENCHMARK", "TASK", "RUNTIME", "RUN A", "RUN B", "WINNER")
+	for _, row := range rows {
+		tbl.AddRow(row.suite, row.taskID, row.backend, resultStr(row.resultA), resultStr(row.resultB),
+			winner(row, "A: "+profileA, "B: "+profileB))
+	}
+	return tbl.PrintTo(out)
 }
 
-func printComparisonSummary(rows []comparisonRow, nameA, nameB string) {
+func printComparisonSummary(out io.Writer, rows []comparisonRow, profileA, profileB string) error {
 	var passA, failA, passB, failB, improved, regressed int
 	var timeA, timeB int
 
@@ -302,55 +295,31 @@ func printComparisonSummary(rows []comparisonRow, nameA, nameB string) {
 	}
 
 	rateDelta := rateB - rateA
-	rateColor := ui.MutedStyle
-	if rateDelta > 0 {
-		rateColor = ui.OrangeStyle
-	} else if rateDelta < 0 {
-		rateColor = ui.InfoStyle
-	}
 	passedDelta := passB - passA
-	passedColor := ui.MutedStyle
-	if passedDelta > 0 {
-		passedColor = ui.OrangeStyle
-	} else if passedDelta < 0 {
-		passedColor = ui.InfoStyle
-	}
 	timeDelta := timeB - timeA
-	timeColor := ui.MutedStyle
-	if timeDelta > 0 {
-		timeColor = ui.InfoStyle
-	} else if timeDelta < 0 {
-		timeColor = ui.OrangeStyle
+
+	tbl := ui.NewTable("Summary", "RUN", "PROFILE", "PASS RATE", "PASSED", "TIME")
+	tbl.AddRow("A", profileA, fmt.Sprintf("%.1f%%", rateA), fmt.Sprintf("%d/%d", passA, totalA), formatDuration(timeA, false))
+	tbl.AddRow("B", profileB, fmt.Sprintf("%.1f%%", rateB), fmt.Sprintf("%d/%d", passB, totalB), formatDuration(timeB, false))
+	tbl.AddRow("B − A", "", deltaStyle(rateDelta).Render(fmt.Sprintf("%+.1fpp", rateDelta)),
+		deltaStyle(float64(passedDelta)).Render(fmt.Sprintf("%+d/%+d", passedDelta, totalB-totalA)),
+		deltaStyle(-float64(timeDelta)).Render(formatDuration(timeDelta, true)))
+	if err := tbl.PrintTo(out); err != nil {
+		return err
 	}
+	return ui.PrintFields(out, "Task outcomes",
+		ui.OrderedParam{Key: "Compared", Value: fmt.Sprint(len(rows))},
+		ui.OrderedParam{Key: "Improved", Value: deltaStyle(float64(improved)).Render(fmt.Sprint(improved))},
+		ui.OrderedParam{Key: "Regressed", Value: deltaStyle(-float64(regressed)).Render(fmt.Sprint(regressed))})
+}
 
-	profileA := comparisonProfile(rows, nameA, true)
-	profileB := comparisonProfile(rows, nameB, false)
-	profileWidth := len(profileA)
-	if len(profileB) > profileWidth {
-		profileWidth = len(profileB)
+func deltaStyle(improvement float64) lipgloss.Style {
+	switch {
+	case improvement > 0:
+		return ui.SuccessStyle
+	case improvement < 0:
+		return ui.ErrorStyle
+	default:
+		return ui.MutedStyle
 	}
-
-	fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Summary"))
-	fmt.Printf("  %-*s  %10s  %11s  %10s\n",
-		profileWidth, "PROFILE", "PASS RATE", "PASSED", "TIME")
-	fmt.Printf("  %s  %10s  %11s  %10s\n",
-		profileCell(profileA, ui.InfoStyle, profileWidth),
-		ui.SuccessStyle.Render(fmt.Sprintf("%9.1f%%", rateA)),
-		fmt.Sprintf("%5d/%-5d", passA, totalA),
-		fmt.Sprintf("%9s", formatDuration(timeA, false)))
-	fmt.Printf("  %s  %10s  %11s  %10s\n",
-		profileCell(profileB, ui.OrangeStyle, profileWidth),
-		ui.SuccessStyle.Render(fmt.Sprintf("%9.1f%%", rateB)),
-		fmt.Sprintf("%5d/%-5d", passB, totalB),
-		fmt.Sprintf("%9s", formatDuration(timeB, false)))
-	fmt.Printf("  %-*s  %10s  %11s  %10s\n\n",
-		profileWidth, "DELTA",
-		rateColor.Render(fmt.Sprintf("%+9.1fpp", rateDelta)),
-		passedColor.Render(fmt.Sprintf("%+5d/%-5d", passedDelta, totalB-totalA)),
-		timeColor.Render(fmt.Sprintf("%9s", formatDuration(timeDelta, true))))
-
-	fmt.Printf("  %s  %s  %s\n\n",
-		ui.SuccessStyle.Render(fmt.Sprintf("Improved: %d", improved)),
-		ui.ErrorStyle.Render(fmt.Sprintf("Regressed: %d", regressed)),
-		ui.MutedStyle.Render(fmt.Sprintf("Compared: %d tasks", len(rows))))
 }

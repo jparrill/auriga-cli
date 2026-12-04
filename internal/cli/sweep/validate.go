@@ -2,6 +2,7 @@ package sweep
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strconv"
@@ -25,7 +26,7 @@ binary paths, parameter validity, and estimates runtime.
 Example:
   auriga sweep validate --config sweep.yaml`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSweepValidate(configFile)
+			return runSweepValidate(cmd.OutOrStdout(), configFile)
 		},
 	}
 	cmd.Flags().StringVar(&configFile, "config", "", "Path to sweep config YAML")
@@ -45,7 +46,7 @@ func loadSweepConfig(path string) (SweepConfig, error) {
 	return cfg, nil
 }
 
-func runSweepValidate(configPath string) error {
+func runSweepValidate(out io.Writer, configPath string) error {
 	cfg, err := loadSweepConfig(configPath)
 	if err != nil {
 		return err
@@ -53,47 +54,38 @@ func runSweepValidate(configPath string) error {
 
 	issues := validateSweepConfig(cfg)
 
-	ui.Info(fmt.Sprintf("Sweep config: %s", configPath))
-	ui.Info(fmt.Sprintf("Profile:      %s", cfg.Profile))
-
 	profileKey := fmt.Sprintf("profiles.%s", cfg.Profile)
-	model := viper.GetString(profileKey + ".model")
-	if model != "" {
-		ui.Info(fmt.Sprintf("Model:        %s", model))
+	combos := cartesianProduct(cfg)
+	estMinutes := float64(len(combos)) * 3.0
+	if err := ui.PrintFields(out, "Sweep configuration",
+		ui.OrderedParam{Key: "Config", Value: configPath},
+		ui.OrderedParam{Key: "Profile", Value: cfg.Profile},
+		ui.OrderedParam{Key: "Model", Value: ui.ValueOrDash(viper.GetString(profileKey + ".model"))},
+		ui.OrderedParam{Key: "Combinations", Value: fmt.Sprint(len(combos))},
+		ui.OrderedParam{Key: "Estimated runtime", Value: fmt.Sprintf("~%.1fh (%d × ~3min)", estMinutes/60.0, len(combos))}); err != nil {
+		return err
 	}
-	fmt.Println()
 
 	hasErrors := false
+	checks := ui.NewTable("Validation", "STATUS", "DETAIL")
 	for _, issue := range issues {
-		if issue.Level == "error" {
-			hasErrors = true
-			ui.Warn(fmt.Sprintf("  ✗ %s", issue.Message))
-		} else {
-			ui.Info(fmt.Sprintf("  ⚠ %s", issue.Message))
-		}
+		hasErrors = hasErrors || issue.Level == "error"
+		checks.AddRow(issue.Level, issue.Message)
 	}
 
 	if !hasErrors {
 		for _, check := range getPassedChecks(cfg, issues) {
-			ui.Ok(fmt.Sprintf("  ✓ %s", check))
+			checks.AddRow("ok", check)
 		}
 	}
 
-	combos := cartesianProduct(cfg)
-	estMinutes := float64(len(combos)) * 3.0
-	fmt.Println()
-	ui.Info(fmt.Sprintf("Combinations: %d", len(combos)))
-	ui.Info(fmt.Sprintf("Est. runtime: ~%.1fh (%d × ~3min)", estMinutes/60.0, len(combos)))
-
+	if err := checks.PrintTo(out); err != nil {
+		return err
+	}
 	if hasErrors {
-		fmt.Println()
-		ui.Warn("Config has errors. Fix them before running.")
 		return fmt.Errorf("validation failed")
 	}
-
-	fmt.Println()
-	ui.Ok("Config is valid.")
-	return nil
+	return ui.Message(out, "Success", "Config is valid.")
 }
 
 func validateSweepConfig(cfg SweepConfig) []ValidationIssue {

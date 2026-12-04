@@ -3,6 +3,7 @@ package benchmark
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -162,6 +163,5 @@ func runBenchmarkRun(ctx context.Context, opts *runOpts) error {
 		return err
 	}
 
-	bench.PrintSummary(results)
-	return nil
+	return bench.PrintSummary(os.Stdout, results)
 }

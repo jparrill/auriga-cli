@@ -109,7 +109,8 @@ func TestStrataDiscovery(t *testing.T) {
 			g.Expect(procs[0].Backend).To(Equal("strata"))
 			if tt.managed {
 				g.Expect(procs[0].Spec).To(Equal("mtp"))
-				g.Expect(statusRow(procs[0]).Extra).To(Equal("ctx:131072 kv:q4_0 vision:true spec:mtp"))
+				ctx, kv, spec, vision := inferenceSettings(statusRow(procs[0]))
+				g.Expect([]string{ctx, kv, spec, vision}).To(Equal([]string{"128K", "q4_0", "mtp", "yes"}))
 			}
 		})
 	}

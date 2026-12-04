@@ -1,15 +1,15 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/jparrill/auriga-cli/internal/cli"
+	"github.com/jparrill/auriga-cli/internal/ui"
 )
 
 func main() {
 	if err := cli.NewRootCmd().Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		_ = ui.Message(os.Stderr, "Error", err.Error())
 		os.Exit(1)
 	}
 }

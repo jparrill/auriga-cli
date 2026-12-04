@@ -41,7 +41,7 @@ func runModelEnsure(backend, profileName string) error {
 		if len(existing) == 0 {
 			return fmt.Errorf("profile %q not found", profileName)
 		}
-		fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Ensuring profile:"))
+		ui.Info("Checking profile " + ui.ModelStyle.Render(profileName))
 		result := modelassets.SyncProfile(profileName)
 		modelassets.PrintSyncSummary([]modelassets.SyncResult{result})
 		if result.Status == "fail" {
@@ -55,12 +55,11 @@ func runModelEnsure(backend, profileName string) error {
 	if backend == "all" || backend == "ollama" {
 		models := ollama.ConfiguredModels()
 		if len(models) > 0 {
-			fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Ensuring Ollama models:"))
+			ui.Info("Checking " + ui.RuntimeStyle.Render("ollama") + " models")
 			for _, m := range models {
 				if ollama.HasModel(m) {
 					ui.Ok(fmt.Sprintf("Already available: %s", m))
 				} else {
-					ui.Info(fmt.Sprintf("Pulling %s...", m))
 					err := ui.WithSpinner(fmt.Sprintf("Pulling %s", m), func() error {
 						_, e := exec.RunCapture(ctx, "ollama", []string{"pull", m}, exec.RunOpts{})
 						return e
@@ -78,7 +77,7 @@ func runModelEnsure(backend, profileName string) error {
 	if backend == "all" || backend == "llama-server" {
 		models := llamaserver.ConfiguredModels()
 		if len(models) > 0 {
-			fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Ensuring llama-server GGUFs:"))
+			ui.Info("Checking " + ui.RuntimeStyle.Render("llama-server") + " models")
 			quant := viper.GetString("llama_server.quant")
 			quantPriority := []string{quant, "Q4_K_L", "Q4_K_S", "Q4_K", "Q4"}
 			for _, repo := range models {

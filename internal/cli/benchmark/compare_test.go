@@ -142,8 +142,8 @@ func TestPassSymbol(t *testing.T) {
 		result  *bench.Result
 		wantHas string
 	}{
-		{"When result is pass, it should show checkmark", &pass, "✓"},
-		{"When result is fail, it should show cross", &fail, "✗"},
+		{"When result is pass, it should say passed", &pass, "passed"},
+		{"When result is fail, it should say failed", &fail, "failed"},
 		{"When result is nil, it should show dash", nil, "—"},
 	}
 

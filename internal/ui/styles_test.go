@@ -25,8 +25,8 @@ func TestOk(t *testing.T) {
 	if !strings.Contains(out, "test message") {
 		t.Errorf("Ok output missing message: %q", out)
 	}
-	if !strings.Contains(out, "✓") {
-		t.Errorf("Ok output missing checkmark: %q", out)
+	if !strings.Contains(out, "Success:") {
+		t.Errorf("Ok output missing status: %q", out)
 	}
 }
 
@@ -35,8 +35,8 @@ func TestFail(t *testing.T) {
 	if !strings.Contains(out, "error message") {
 		t.Errorf("Fail output missing message: %q", out)
 	}
-	if !strings.Contains(out, "✗") {
-		t.Errorf("Fail output missing cross: %q", out)
+	if !strings.Contains(out, "Error:") {
+		t.Errorf("Fail output missing status: %q", out)
 	}
 }
 
@@ -52,14 +52,7 @@ func TestInfo(t *testing.T) {
 	if !strings.Contains(out, "info message") {
 		t.Errorf("Info output missing message: %q", out)
 	}
-	if !strings.Contains(out, "→") {
-		t.Errorf("Info output missing arrow: %q", out)
-	}
-}
-
-func TestFormatKeyValue(t *testing.T) {
-	result := FormatKeyValue("Name", "test")
-	if !strings.Contains(result, "Name") || !strings.Contains(result, "test") {
-		t.Errorf("FormatKeyValue missing content: %q", result)
+	if strings.Contains(out, "→") {
+		t.Errorf("Info output contains a decorative arrow: %q", out)
 	}
 }

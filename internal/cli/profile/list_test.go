@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/jparrill/auriga-cli/internal/profilecatalog"
+	"github.com/jparrill/auriga-cli/internal/ui"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/viper"
 )
@@ -20,10 +23,10 @@ func TestProfileListStrata(t *testing.T) {
 		relative    bool
 		repo        string
 	}{
-		{name: "When only Strata is configured, it should show its qualified engine and repository", repo: "Edge0/Edge0-120B-q3k"},
-		{name: "When backends are mixed, it should show each backend's binary", mixed: true, repo: "Edge0/Edge0-120B-q3k"},
-		{name: "When the qualified engine is pack-relative, it should show its resolved path", relative: true},
-		{name: "When Strata has no repository, it should show an explicit placeholder"},
+		{name: "When Strata is configured, it should list features and show engine and repository in the detail view", repo: "Edge0/Edge0-120B-q3k"},
+		{name: "When backends are mixed, it should show each binary only in its profile's details", mixed: true, repo: "Edge0/Edge0-120B-q3k"},
+		{name: "When the qualified engine is pack-relative, it should show its resolved path in the detail view", relative: true},
+		{name: "When Strata has no repository, it should show an explicit placeholder in the detail view"},
 		{name: "When the runtime is unavailable, it should still list the configured pack without inventing an engine", unavailable: true},
 	}
 	for _, tt := range tests {
@@ -58,37 +61,73 @@ func TestProfileListStrata(t *testing.T) {
 				viper.Set("profiles.llama", map[string]any{"model": "model.gguf", "bin": "/opt/llama-server"})
 			}
 			var stdout, stderr bytes.Buffer
-			cmd := newProfileListCmd()
+			cmd := NewProfileCmd()
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
-			cmd.SetArgs([]string{})
+			cmd.SetArgs([]string{"list"})
 			g.Expect(cmd.Execute()).To(Succeed())
 			output := stdout.String()
-			g.Expect(output).To(ContainSubstring("BIN"))
-			for line := range strings.SplitSeq(output, "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "edge0-120b-strata ") {
-					repo := tt.repo
-					if repo == "" {
-						repo = "-"
-					}
-					fields := strings.Fields(line)
-					g.Expect(fields).To(HaveLen(9))
-					g.Expect(fields[:4]).To(Equal([]string{"edge0-120b-strata", "strata", "moe", "8091"}))
-					g.Expect(fields[5:7]).To(Equal([]string{repo, "edge0-120b-q3k"}))
-					if tt.unavailable {
-						g.Expect(fields[8]).To(Equal("-"))
-					} else {
-						g.Expect(fields[4]).To(Equal("mtp"))
-						g.Expect(fields[7]).To(Equal("yes"))
-						g.Expect(fields[8]).To(Equal(engine))
-					}
-				}
+			features := "mtp, vision"
+			if tt.unavailable {
+				features = "-"
 			}
-			g.Expect(output).To(ContainSubstring("edge0-120b-strata"))
+			g.Expect(output).To(MatchRegexp(`edge0-120b-strata +strata +8091 +moe +` + features))
+			g.Expect(output).NotTo(ContainSubstring(engine))
+			g.Expect(output).NotTo(ContainSubstring("edge0-120b-q3k"))
+			g.Expect(output).NotTo(ContainSubstring("/opt/llama-server"))
 			g.Expect(output).NotTo(ContainSubstring("private"))
 			g.Expect(stderr.String()).NotTo(ContainSubstring("private"))
+
+			stdout.Reset()
+			cmd.SetArgs([]string{"show", "edge0-120b-strata"})
+			g.Expect(cmd.Execute()).To(Succeed())
+			details := stdout.String()
+			g.Expect(details).To(MatchRegexp(`Profile +edge0-120b-strata`))
+			g.Expect(details).To(MatchRegexp(`Model +edge0-120b-q3k`))
+			g.Expect(details).To(MatchRegexp(`Repo +` + regexp.QuoteMeta(ui.ValueOrDash(tt.repo))))
+			if tt.unavailable {
+				g.Expect(details).To(MatchRegexp(`Binary +-`))
+				g.Expect(stderr.String()).To(ContainSubstring("unable to read Strata runtime metadata"))
+			} else {
+				unwrapped := strings.Join(strings.Fields(strings.ReplaceAll(details, "│", "")), "")
+				g.Expect(unwrapped).To(ContainSubstring(engine))
+				g.Expect(details).To(MatchRegexp(`Vision +yes`))
+			}
+			g.Expect(details).NotTo(ContainSubstring("private"))
 			if tt.mixed {
-				g.Expect(output).To(ContainSubstring("/opt/llama-server"))
+				stdout.Reset()
+				cmd.SetArgs([]string{"show", "llama"})
+				g.Expect(cmd.Execute()).To(Succeed())
+				g.Expect(stdout.String()).To(ContainSubstring("/opt/llama-server"))
+			}
+		})
+	}
+}
+
+func TestProfileListLayout(t *testing.T) {
+	vision := true
+	profiles := []profilecatalog.Profile{
+		{Name: "edge0-120b-strata", Backend: "strata", Port: 8090, Type: "moe",
+			Metadata: profilecatalog.Metadata{Spec: "mtp", Vision: &vision}},
+		{Name: "qwen4-35b-abliterated-q4", Backend: "llama-server", Port: 8091, Type: "moe",
+			Metadata: profilecatalog.Metadata{Spec: "mtp", Vision: &vision}},
+	}
+	for _, tt := range []struct {
+		name  string
+		width int
+		row   string
+	}{
+		{"When columns fit, it should use a single row per profile", 80, `qwen4-35b-abliterated-q4 +llama-server +8091 +moe +mtp, vision`},
+		{"When columns do not fit, it should use a name and a single feature line", 56, `qwen4-35b-abliterated-q4 +│\n│ +llama-server · :8091 · moe · mtp, vision`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			var out bytes.Buffer
+			g.Expect(printProfiles(&out, tt.width, profiles)).To(Succeed())
+			g.Expect(out.String()).To(MatchRegexp(tt.row))
+			for line := range strings.SplitSeq(strings.TrimSuffix(out.String(), "\n"), "\n") {
+				g.Expect(ui.VisibleWidth(line)).To(Equal(tt.width))
+				g.Expect(line).To(MatchRegexp(`[│╮╯]$`))
 			}
 		})
 	}
