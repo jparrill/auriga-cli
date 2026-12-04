@@ -153,9 +153,5 @@ func findOrphans(dir, label string, referenced map[string]bool) ([]orphanedFile,
 }
 
 func protectedFile(path string, referenced map[string]bool) bool {
-	if referenced[path] || referenced[filepath.Base(path)] || strata.ContainsFile(path) {
-		return true
-	}
-	real, err := filepath.EvalSymlinks(path)
-	return err == nil && referenced[real]
+	return modelassets.ProtectedFile(path, referenced) || strata.ContainsFile(path)
 }

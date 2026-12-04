@@ -11,6 +11,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/profilecatalog"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -81,6 +82,27 @@ func runShowConfig(out, warnings io.Writer) error {
 		for _, diagnostic := range profile.Diagnostics {
 			_, _ = fmt.Fprintf(warnings, "  %s %v\n", ui.WarningStyle.Render("⚠"), diagnostic)
 		}
+		if profile.Podman != nil {
+			port := ui.FormatPort(profile.Port)
+			row := endpoint{Service: "podman (" + profile.Name + ")", Type: profile.Type, Port: port,
+				Local: "-", LAN: "-", TS: "-"}
+			switch profile.BindHost {
+			case podman.BindHost:
+				row.Local, row.LAN, row.TS = formatURL(podman.ProbeHost, port), formatURL(lanIP, port), formatURL(tsIP, port)
+			case podman.ProbeHost:
+				row.Local = formatURL(podman.ProbeHost, port)
+			default:
+				row.Service += " @ " + profile.BindHost
+				if profile.BindHost == lanIP {
+					row.LAN = formatURL(lanIP, port)
+				}
+				if profile.BindHost == tsIP {
+					row.TS = formatURL(tsIP, port)
+				}
+			}
+			endpoints = append(endpoints, row)
+			continue
+		}
 		if profile.Port <= 0 || seenPorts[profile.Port] {
 			continue
 		}
@@ -126,6 +148,20 @@ func printProfileDetails(out *bytes.Buffer, profiles []profilecatalog.Profile) {
 			ui.ValueOrDash(profile.Binary))
 	}
 	_ = tbl.PrintTo(out)
+	for _, profile := range profiles {
+		if profile.Podman == nil {
+			continue
+		}
+		spec, err := profile.Podman.Resolve(viper.ConfigFileUsed(), profile.Port)
+		if err != nil {
+			fmt.Fprintf(out, "  %s: %v\n", profile.Name, err)
+			continue
+		}
+		for _, member := range spec.Members {
+			fmt.Fprintf(out, "  %s: %s:%d → %d/tcp, pull=%s, %s=%s\n",
+				profile.Name, spec.Address, profile.Port, spec.ContainerPort, spec.Policy, member.Name, member.Image)
+		}
+	}
 }
 
 func summarizeFlags(flags []string) string {

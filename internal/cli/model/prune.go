@@ -80,7 +80,7 @@ func runModelPrune(backend string) error {
 			return err
 		}
 		candidates = slices.DeleteFunc(candidates, func(candidate pruneCandidate) bool {
-			return candidate.Backend != "ollama" && protected[filepath.Base(candidate.Path)]
+			return candidate.Backend != "ollama" && modelassets.ProtectedFile(candidate.Path, protected)
 		})
 	}
 
@@ -149,7 +149,7 @@ func runModelPrune(backend string) error {
 				ui.Ok(fmt.Sprintf("Deleted Ollama model: %s (%s)", c.Name, formatSize(c.Size)))
 			}
 		case "gguf", "mmproj":
-			if protected[filepath.Base(c.Path)] || strata.ContainsFile(c.Path) {
+			if modelassets.ProtectedFile(c.Path, protected) || strata.ContainsFile(c.Path) {
 				ui.Warn(fmt.Sprintf("Skipping protected file: %s", c.Name))
 				continue
 			}
@@ -172,6 +172,7 @@ func protectedGGUFs() (map[string]bool, error) {
 	}
 	protected := make(map[string]bool)
 	for file := range references {
+		protected[file] = true
 		protected[filepath.Base(file)] = true
 	}
 	return protected, nil

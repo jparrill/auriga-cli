@@ -23,6 +23,31 @@ llama_server:
     dataset: ~/infra/ai/models/datasets/wikitext-2-raw/wiki.test.raw
 
 profiles:
+  # A Podman workload maps the selected host slot to its own API listener.
+  # Use exactly one of podman.inline and podman.compose.
+  # halogen-qwen3.8-27b:
+  #   backend: podman
+  #   type: dense
+  #   port: 8090
+  #   podman:
+  #     model_id: halogen-qwen3.8-27b
+  #     container_port: 8731
+  #     # address: 127.0.0.1  # Optional. Defaults to 0.0.0.0 on the host.
+  #     health_path: /health
+  #     pull_policy: missing
+  #     inline:
+  #       image: ghcr.io/peonist-ai/halogen-flash-server:0.21.0
+  #       ipc: host
+  #       devices: [/dev/kfd, /dev/dri]
+  #       group_add: [keep-groups]
+  #       ulimits: {memlock: {soft: -1, hard: -1}}
+  #       volumes: ["${HOME}/infra/ai/models/halogen/qwen3.8-27b:/models:ro"]
+  #       environment:
+  #         HALOGEN_CHECKPOINT: /models/qwen38-27b-ht4.hgn
+  #         HALOGEN_VISION_TOWER: "1"
+  #         HALOGEN_CTX: "32768"
+  #         HALOGEN_KV_POOL_POSITIONS: "32768"
+  #     # Alternatively: compose: {file: halogen.compose.yaml, service: halogen}
   # llama-server profiles: all server flags go in 'flags' — nothing is hardcoded.
   # Flags injected by auriga: -m <model>, --host 0.0.0.0, --port <N>, --ctx-size <N>, --mmproj <path>
   qwen3.6-27b:

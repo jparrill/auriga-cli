@@ -30,7 +30,26 @@ type Slot struct {
 }
 
 func (s Slot) Apply(ctx context.Context, approved *instances.Instance, launch Launch) error {
-	return withLock(ctx, s.Port, func() error {
+	_, err := s.apply(ctx, approved, func(ctx context.Context, _ Launch) (Launch, error) {
+		if staged, ok := launch.(interface{ Stage(context.Context) error }); ok {
+			if err := staged.Stage(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return launch, nil
+	})
+	return err
+}
+
+// Refresh checks for a replacement under the slot lock. A nil launch leaves
+// the approved occupant running. A replacement must already be staged.
+func (s Slot) Refresh(ctx context.Context, approved instances.Instance, prepare func(context.Context, Launch) (Launch, error)) (bool, error) {
+	return s.apply(ctx, &approved, prepare)
+}
+
+func (s Slot) apply(ctx context.Context, approved *instances.Instance, prepare func(context.Context, Launch) (Launch, error)) (bool, error) {
+	changed := false
+	err := withLock(ctx, s.Port, func() error {
 		current, err := s.occupant(ctx)
 		if err != nil {
 			return err
@@ -44,6 +63,22 @@ func (s Slot) Apply(ctx context.Context, approved *instances.Instance, launch La
 			if err != nil {
 				return fmt.Errorf("cannot prepare recovery on port %d: %w", s.Port, err)
 			}
+		}
+		launch, err := prepare(ctx, recovery)
+		if err != nil {
+			return err
+		}
+		currentAfterStage, err := s.occupant(ctx)
+		if err != nil {
+			return err
+		}
+		if !sameLaunch(current, currentAfterStage) {
+			return fmt.Errorf("occupant of port %d changed while staging the replacement", s.Port)
+		}
+		if launch == nil {
+			return nil
+		}
+		if current != nil {
 			if err := s.Env.Stop(ctx, *current); err != nil {
 				return s.restoreIfVacant(ctx, current, recovery, fmt.Errorf("stop %s on port %d: %w", current.Profile, s.Port, err))
 			}
@@ -51,8 +86,10 @@ func (s Slot) Apply(ctx context.Context, approved *instances.Instance, launch La
 		if err := launch.Start(ctx); err != nil {
 			return s.restoreIfVacant(ctx, current, recovery, err)
 		}
+		changed = true
 		return nil
 	})
+	return changed, err
 }
 
 func (s Slot) restoreIfVacant(ctx context.Context, previous *instances.Instance, recovery Launch, cause error) error {

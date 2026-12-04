@@ -14,6 +14,13 @@ type testLaunch func(context.Context) error
 
 func (l testLaunch) Start(ctx context.Context) error { return l(ctx) }
 
+type testStagedLaunch struct {
+	testLaunch
+	stage func() error
+}
+
+func (l testStagedLaunch) Stage(context.Context) error { return l.stage() }
+
 type testEnvironment struct {
 	active        []instances.Instance
 	calls         []string
@@ -62,6 +69,82 @@ func (e *testEnvironment) Stop(_ context.Context, p instances.Instance) error {
 		e.cancelOnStop()
 	}
 	return e.stopError
+}
+
+func TestStageBeforeSlotReplacement(t *testing.T) {
+	tests := []struct {
+		name       string
+		stageError bool
+	}{
+		{"When an image cannot be staged, it should leave the approved occupant running", true},
+		{"When the occupant changes during staging, it should refuse to stop the new occupant", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			t.Setenv("HOME", t.TempDir())
+			previous := instances.Instance{Port: 18090, Profile: "previous", Owner: &instances.Owner{PID: 42}}
+			env := testEnvironment{active: []instances.Instance{previous}}
+			launch := testStagedLaunch{
+				testLaunch: func(context.Context) error { t.Error("unsafe launch"); return nil },
+				stage: func() error {
+					if tt.stageError {
+						return errors.New("registry unavailable")
+					}
+					env.active[0].Owner = &instances.Owner{PID: 43}
+					return nil
+				},
+			}
+			slot := Slot{Port: previous.Port, Env: &env}
+			g.Expect(slot.Apply(t.Context(), &previous, launch)).NotTo(Succeed())
+			g.Expect(env.calls).To(Equal([]string{"prepare previous"}))
+		})
+	}
+}
+
+func TestRefreshSlot(t *testing.T) {
+	tests := []struct {
+		name       string
+		update     bool
+		startError error
+		wantCalls  []string
+	}{
+		{"When a refresh finds no revision change, it should keep the occupant running", false, nil, []string{"prepare previous"}},
+		{"When a refresh stages a new revision, it should start the replacement", true, nil,
+			[]string{"prepare previous", "stop previous", "start updated"}},
+		{"When the updated revision fails to start, it should restore the prior launch", true, errors.New("bad image"),
+			[]string{"prepare previous", "stop previous", "start updated", "restore previous"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			t.Setenv("HOME", t.TempDir())
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			g.Expect(err).NotTo(HaveOccurred())
+			port := listener.Addr().(*net.TCPAddr).Port
+			g.Expect(listener.Close()).To(Succeed())
+			previous := instances.Instance{Port: port, Profile: "previous", Owner: &instances.Owner{PID: 42}}
+			env := testEnvironment{active: []instances.Instance{previous}, stopClears: true}
+			slot := Slot{Port: port, Env: &env}
+			changed, err := slot.Refresh(t.Context(), previous, func(_ context.Context, recovery Launch) (Launch, error) {
+				g.Expect(recovery).NotTo(BeNil())
+				if !tt.update {
+					return nil, nil
+				}
+				return testLaunch(func(context.Context) error {
+					env.calls = append(env.calls, "start updated")
+					return tt.startError
+				}), nil
+			})
+			if tt.startError != nil {
+				g.Expect(err).To(MatchError(ContainSubstring("restored previous")))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			g.Expect(changed).To(Equal(tt.update && tt.startError == nil))
+			g.Expect(env.calls).To(Equal(tt.wantCalls))
+		})
+	}
 }
 
 func TestSlotReplacement(t *testing.T) {

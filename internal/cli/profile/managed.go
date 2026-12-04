@@ -19,6 +19,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/lifecycle"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/modelassets"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/profilecatalog"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/systemd"
@@ -26,6 +27,8 @@ import (
 )
 
 type launchRequest struct {
+	ctx                context.Context
+	podman             *podman.Spec
 	profile            profilecatalog.Profile
 	slot, context      int
 	persistent, verify bool
@@ -39,6 +42,20 @@ type launchProvider interface {
 
 var launchProviders = map[string]launchProvider{
 	"llama-server": llamaLaunchProvider{}, "vllm": vllmLaunchProvider{}, "strata": strataLaunchProvider{},
+	podman.Backend: podmanLaunchProvider{},
+}
+
+type podmanLaunchProvider struct{}
+
+func (podmanLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
+	if r.podman == nil {
+		return nil, errors.Join(r.profile.Diagnostics...)
+	}
+	port := config.SlotPort(r.slot)
+	if !r.verify {
+		return nil, r.podman.CheckFiles()
+	}
+	return podman.Prepare(r.ctx, *r.podman, r.profile.Name, port, r.persistent)
 }
 
 type llamaLaunchProvider struct{}
@@ -172,6 +189,9 @@ func (managedEnvironment) Inspect(ctx context.Context, port int) ([]instances.In
 }
 
 func (m managedEnvironment) Recovery(ctx context.Context, p instances.Instance) (lifecycle.Launch, error) {
+	if p.Backend == podman.Backend {
+		return podman.Recovery(ctx, p.Owner.Launch, p.Owner.Container)
+	}
 	var configured profilecatalog.Profile
 	for _, profile := range m.profiles {
 		if profile.Name == p.Profile && profile.Backend == p.Backend {
@@ -242,6 +262,9 @@ func unitEnabled(ctx context.Context, unit string) bool {
 func (managedEnvironment) Stop(ctx context.Context, p instances.Instance) error {
 	if p.Owner == nil {
 		return fmt.Errorf("instance on port %d is not managed", p.Port)
+	}
+	if p.Backend == podman.Backend {
+		return podman.Stop(ctx, p.Owner.Launch, p.Owner.Container)
 	}
 	if p.Owner.Unit != "" {
 		if err := exec.CommandContext(ctx, "systemctl", "--user", "stop", p.Owner.Unit).Run(); err != nil {

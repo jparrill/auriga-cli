@@ -17,6 +17,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/cobra"
@@ -24,18 +25,20 @@ import (
 )
 
 type processInfo struct {
-	Component string
-	Status    string
-	PID       string
-	Port      string
-	Model     string
-	Extra     string
-	Profile   string
-	ModelType string
-	Managed   string
-	Health    string
-	SpecType  string
-	Binary    string
+	Component                              string
+	Status                                 string
+	PID                                    string
+	Port                                   string
+	Model                                  string
+	Extra                                  string
+	Profile                                string
+	ModelType                              string
+	Managed                                string
+	Health                                 string
+	SpecType                               string
+	Binary                                 string
+	Image                                  string
+	ImageRef, Publication, Container, Unit string
 }
 
 func NewPsCmd() *cobra.Command {
@@ -105,7 +108,7 @@ func printStatus(ctx context.Context) {
 func printLlamaServerDetail(procs []processInfo) {
 	var servers []processInfo
 	for _, p := range procs {
-		if (p.Component == "llama-server" || p.Component == "vllm" || p.Component == "strata") && p.Status == "active" {
+		if (p.Component == "llama-server" || p.Component == "vllm" || p.Component == "strata" || p.Component == podman.Backend) && p.Status == "active" {
 			servers = append(servers, p)
 		}
 	}
@@ -127,6 +130,25 @@ func printLlamaServerDetail(procs []processInfo) {
 		tbl.AddRow(s.Profile, slot, s.ModelType, s.Port, s.Component, spec, health, s.Managed, s.Extra)
 	}
 	tbl.Print()
+	for _, s := range servers {
+		if s.Component != podman.Backend || s.Container == "" {
+			continue
+		}
+		fmt.Printf("  %s: container=%s", s.Profile, s.Container)
+		if s.Publication != "" {
+			fmt.Printf("  publish=%s", s.Publication)
+		}
+		if s.Unit != "" {
+			fmt.Printf("  systemd --user: %s", s.Unit)
+		}
+		fmt.Println()
+		if s.ImageRef != "" {
+			fmt.Printf("    image: %s\n", s.ImageRef)
+		}
+		if s.Image != "" && !strings.HasSuffix(s.ImageRef, "@"+s.Image) {
+			fmt.Printf("    running image: %s\n", s.Image)
+		}
+	}
 }
 
 func gatherStatus(ctx context.Context) []processInfo {
@@ -147,9 +169,18 @@ func statusRow(instance instances.Instance) processInfo {
 	if instance.Vision != nil {
 		vision = strconv.FormatBool(*instance.Vision)
 	}
+	status := "active"
+	if instance.Health == "inactive" {
+		status = "stopped"
+	}
+	unit := ""
+	if instance.Owner != nil {
+		unit = instance.Owner.Unit
+	}
 	return processInfo{
-		Component: instance.Backend, Status: "active", PID: ui.FormatPort(instance.PID),
-		Port: ui.FormatPort(instance.Port), Model: ui.ValueOrDash(instance.Model), Binary: instance.Binary,
+		Component: instance.Backend, Status: status, PID: ui.FormatPort(instance.PID),
+		Port: ui.FormatPort(instance.Port), Model: ui.ValueOrDash(instance.Model), Binary: instance.Binary, Image: instance.Image,
+		ImageRef: instance.ImageRef, Publication: instance.Publication, Container: instance.ContainerName, Unit: unit,
 		Profile: ui.ValueOrDash(instance.Profile), ModelType: ui.ValueOrDash(instance.Type),
 		Managed: ui.ValueOrDash(instance.Management), Health: ui.ValueOrDash(instance.Health),
 		SpecType: instance.Spec, Extra: inferenceDetails(ui.FormatPort(instance.Context), instance.KV, vision, instance.Spec),

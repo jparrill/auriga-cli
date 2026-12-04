@@ -25,6 +25,10 @@ type SyncResult struct {
 }
 
 func Sync(name string) error {
+	return SyncWith(name, SyncProfile)
+}
+
+func SyncWith(name string, syncOne func(string) SyncResult) error {
 	var results []SyncResult
 
 	if name != "" {
@@ -33,15 +37,15 @@ func Sync(name string) error {
 			return fmt.Errorf("profile %q not found", name)
 		}
 		fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Syncing profile:"))
-		results = []SyncResult{SyncProfile(name)}
+		results = []SyncResult{syncOne(name)}
 	} else {
-		results = SyncAllProfiles()
+		results = syncAllProfiles(syncOne)
 	}
 
 	PrintSyncSummary(results)
 	for _, result := range results {
 		if result.Status == "fail" {
-			return fmt.Errorf("profile sync failed: %s", result.Name)
+			return fmt.Errorf("profile sync failed: %s: %s", result.Name, result.Detail)
 		}
 	}
 	return nil
@@ -54,9 +58,9 @@ func SyncProfile(name string) SyncResult {
 		}
 		return SyncResult{Name: name, Status: "ok", Detail: "local Strata pack and runtime verified (no download)"}
 	}
-	if viper.GetString("profiles."+name+".backend") == "vllm" {
-		ui.Ok(fmt.Sprintf("[%s] vllm backend — no GGUF sync needed", name))
-		return SyncResult{Name: name, Status: "skip", Detail: "vllm backend"}
+	if backend := viper.GetString("profiles." + name + ".backend"); backend == "vllm" || backend == "podman" {
+		ui.Ok(fmt.Sprintf("[%s] %s backend — assets are provisioned separately", name, backend))
+		return SyncResult{Name: name, Status: "skip", Detail: backend + " backend"}
 	}
 
 	repo := viper.GetString(fmt.Sprintf("profiles.%s.repo", name))
@@ -298,6 +302,10 @@ func SyncProfile(name string) SyncResult {
 }
 
 func SyncAllProfiles() []SyncResult {
+	return syncAllProfiles(SyncProfile)
+}
+
+func syncAllProfiles(syncOne func(string) SyncResult) []SyncResult {
 	profiles := viper.GetStringMap("profiles")
 	if len(profiles) == 0 {
 		ui.Warn("No profiles configured")
@@ -308,7 +316,7 @@ func SyncAllProfiles() []SyncResult {
 
 	var results []SyncResult
 	for name := range profiles {
-		results = append(results, SyncProfile(name))
+		results = append(results, syncOne(name))
 	}
 	return results
 }
@@ -318,7 +326,7 @@ func PrintSyncSummary(results []SyncResult) {
 		return
 	}
 
-	var ok, skip, warn, fail int
+	var ok, skip, warn, fail, checked, restarted int
 	for _, r := range results {
 		switch r.Status {
 		case "ok":
@@ -329,12 +337,19 @@ func PrintSyncSummary(results []SyncResult) {
 			warn++
 		case "fail":
 			fail++
+		case "image-checked":
+			checked++
+		case "image-restarted":
+			restarted++
 		}
 	}
 
 	fmt.Println()
 	ui.Info(fmt.Sprintf("Summary: %d downloaded, %d already present, %d warnings, %d failed",
 		ok, skip, warn, fail))
+	if checked+restarted != 0 {
+		ui.Info(fmt.Sprintf("Podman: %d profiles checked without restart, %d restarted with updated images", checked, restarted))
+	}
 }
 
 // RepoFilename reverses the mmproj rename that setup/create apply.

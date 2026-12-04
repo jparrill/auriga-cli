@@ -22,6 +22,9 @@ const probeTimeout = 2 * time.Second
 type Instance struct {
 	Backend, Profile, Type string
 	Model, Binary          string
+	Image                  string
+	ImageRef, Publication  string
+	ContainerName          string
 	Port, PID, Context     int
 	KV, Spec               string
 	Vision                 *bool
@@ -32,9 +35,9 @@ type Instance struct {
 
 // Owner is evidence of a particular local launch, not merely a matching model.
 type Owner struct {
-	Unit, Container string
-	PID             int
-	StartTime       string
+	Unit, Container, Launch string
+	PID                     int
+	StartTime               string
 }
 
 type Inventory struct {
@@ -70,7 +73,7 @@ func Observe(ctx context.Context) Inventory {
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	providers := []observer{llamaObserver{}, vllmObserver{}, strataObserver{}}
+	providers := []observer{llamaObserver{}, vllmObserver{}, strataObserver{}, podmanObserver{}}
 	results := make([]chan []Instance, len(providers))
 	for i, provider := range providers {
 		results[i] = make(chan []Instance, 1)
@@ -80,6 +83,20 @@ func Observe(ctx context.Context) Inventory {
 	for _, result := range results {
 		inventory.Instances = append(inventory.Instances, <-result...)
 	}
+	var managedContainers []Instance
+	for _, instance := range inventory.Instances {
+		if instance.Backend == "podman" && instance.Owner != nil {
+			managedContainers = append(managedContainers, instance)
+		}
+	}
+	inventory.Instances = slices.DeleteFunc(inventory.Instances, func(candidate Instance) bool {
+		if candidate.Backend != "vllm" && candidate.Backend != "llama-server" {
+			return false
+		}
+		return slices.ContainsFunc(managedContainers, func(container Instance) bool {
+			return (container.PID > 0 && container.PID == candidate.PID) || inContainer(candidate.PID, container.Owner.Container)
+		})
+	})
 	slices.SortStableFunc(inventory.Instances, func(a, b Instance) int {
 		if a.Port != b.Port {
 			return a.Port - b.Port

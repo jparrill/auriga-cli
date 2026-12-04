@@ -2,6 +2,7 @@
 """Exercise an installed Auriga binary and remove the smoke fixtures on exit."""
 
 import argparse
+import base64
 import contextlib
 import csv
 import fcntl
@@ -16,12 +17,14 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -37,6 +40,8 @@ UNIT_DIR = HOME / ".config/systemd/user"
 QWEN = "qwen3.8-27b-dflash2-q4"
 VLLM = "gemma4-26b-ciru-vllm"
 STRATA = "edge0-120b-strata"
+HALOGEN = "halogen-qwen3.8-27b"
+PYTHON_IMAGE = "docker.io/library/python:3.10-slim"
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -75,6 +80,33 @@ def serve_fixture(payload):
         finally:
             server.shutdown()
             thread.join()
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+PODMAN_API = r'''
+import http.server, json, os, sys, urllib.request
+
+class API(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if os.environ.get("UPSTREAM"):
+            try:
+                with urllib.request.urlopen(os.environ["UPSTREAM"], timeout=2) as upstream:
+                    assert json.load(upstream)["data"][0]["id"] == "fixture-engine"
+            except (OSError, AssertionError):
+                self.send_error(503)
+                return
+        data = json.dumps({"data": [{"id": os.environ["Model_ID"]}]}).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(data)
+
+http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), API).serve_forever()
+'''
 
 
 class Smoke:
@@ -165,6 +197,8 @@ class Smoke:
         self.write_yaml(self.config, config)
         self.add_suite("smoke", 1)
         self.initial_pids = {unit: self.pid(unit) for unit in (self.unit, self.other, self.strata)}
+        self.initial_slot_active = self.healthy(self.port)
+        self.initial_slot_enabled = self.systemctl("is-enabled", self.unit, check=False)
 
     @staticmethod
     def systemctl(*args, check=True):
@@ -207,7 +241,14 @@ class Smoke:
         with open(self.binary, "rb") as binary:
             checksum = hashlib.file_digest(binary, "sha256").hexdigest()
         print(f"{version}; SHA256 {checksum}", flush=True)
-        output = self.status("baseline-ps", QWEN, "llama-server")
+        output = self.cli("baseline-ps", "ps", config=self.config)
+        if self.initial_slot_active:
+            require(any(row[1:2] == ["1"] and row[3:4] == [str(self.port)] and row[6:7] == ["healthy"]
+                        and row[7:8] in (["systemd"], ["quadlet"])
+                        for row in map(str.split, output.splitlines())),
+                    "slot 1 is not healthy and managed")
+        else:
+            self.require_empty_slot()
         require(any(row[1:2] == ["2"] and row[3:4] == [str(self.other_port)] and row[6:8] == ["healthy", "systemd"]
                     for row in map(str.split, output.splitlines())), "slot 2 is not healthy and managed")
         profiles = self.cli("profiles", "profile", "list")
@@ -221,6 +262,145 @@ class Smoke:
             expected_port = self.settings["profiles"][profile].get("port", default_port)
             require(row[3] == str(expected_port), f"profile list did not show the configured port for {profile}")
         self.cli("show-config", "show", "config")
+
+    def require_empty_slot(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                listener.bind(("0.0.0.0", self.port))
+                listener.listen()
+            except OSError as error:
+                raise RuntimeError("slot 1 is neither a healthy baseline nor free") from error
+
+    @staticmethod
+    def podman(*args, check=True, timeout=30):
+        return subprocess.run(
+            ["podman", *args], text=True, capture_output=True, check=check, timeout=timeout,
+        ).stdout.strip()
+
+    @staticmethod
+    def models(port):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as response:
+            return [entry["id"] for entry in json.load(response)["data"]]
+
+    def mapped_container(self, port, target, ipc=None, address="0.0.0.0"):
+        ids = self.podman("ps", "--filter", "label=io.auriga.member", "--quiet").splitlines()
+        require(ids, "no Auriga-managed Podman containers")
+        inspected = json.loads(self.podman("container", "inspect", *ids))
+        matched = []
+        for item in inspected:
+            ports = item["NetworkSettings"]["Ports"] or {}
+            for binding in ports.get(f"{target}/tcp") or []:
+                if binding["HostPort"] == str(port):
+                    require(binding["HostIp"] == address, f"container API is not published on {address}")
+                    if ipc:
+                        require(item["HostConfig"]["IpcMode"] == ipc, "effective IPC is wrong")
+                    matched.append(item)
+        require(len(matched) == 1, f"expected one container mapping {port} -> {target}")
+        return matched[0]
+
+    def wait_model(self, port, model):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError):
+                if self.models(port) == [model]:
+                    return
+            time.sleep(0.25)
+        raise RuntimeError(f"expected model {model} on port {port}")
+
+    def stop_podman_profiles(self, config, *profiles):
+        status = self.cli("podman-cleanup-ps", "ps", config=config)
+        for profile in profiles:
+            if any(row[:1] == [profile] for row in map(str.split, status.splitlines())):
+                self.cli(f"podman-cleanup-{profile}", "--yes", "profile", "stop", profile, config=config)
+
+    def podman_fixture(self):
+        self.run("podman-image", ["podman", "image", "exists", PYTHON_IMAGE])
+        host, api_port, engine_port = free_port(), 18000, 18001
+        require(host not in (self.port, self.other_port, api_port, engine_port), "fixture port is not isolated")
+        path = self.dir / "podman.yaml"
+        compose = self.dir / "podman-compose.yaml"
+        script = self.dir / "podman-fixture.py"
+        script.write_text(PODMAN_API)
+        config = yaml.safe_load(self.config.read_text())
+        config["llama_server"]["slot_1_port"] = host
+
+        def service(model, port):
+            return {"image": PYTHON_IMAGE, "entrypoint": ["python3"],
+                    "command": ["/fixture.py", str(port)],
+                    "volumes": [f"{script}:/fixture.py:ro,z"],
+                    "environment": {"Model_ID": model}}
+
+        graph = {
+            "api": service("fixture-api", api_port),
+            "engine": service("fixture-engine", engine_port),
+            "unrelated": {"build": "."},
+        }
+        graph["api"]["depends_on"] = ["engine"]
+        graph["api"]["environment"]["UPSTREAM"] = f"http://engine:{engine_port}/v1/models"
+        common = {"model_id": "fixture-api", "container_port": api_port, "pull_policy": "never"}
+        config["profiles"].update({
+            "smoke-inline": {"backend": "podman", "port": host,
+                             "podman": {**common, "address": "127.0.0.1",
+                                        "inline": {"service": "api", "services": graph}}},
+            "smoke-compose": {"backend": "podman", "port": host,
+                              "podman": {**common, "compose": {"file": compose.name, "service": "api"}}},
+        })
+        self.write_yaml(path, config)
+        graph["api"]["ports"] = [{"host_ip": "0.0.0.0", "published": host, "target": api_port}]
+        self.write_yaml(compose, {"services": graph})
+        self.cli("podman-preview", "--yes", "--dry-run", "profile", "switch", "smoke-compose", "--slot", 1,
+                 "--persistent", config=path)
+        try:
+            self.cli("podman-inline", "--yes", "profile", "serve", "smoke-inline", "--slot", 1, "--daemon",
+                     config=path, timeout=75)
+            require(self.models(host) == ["fixture-api"], "Inline graph did not serve expected model")
+            initial = self.mapped_container(host, api_port, address="127.0.0.1")
+            self.podman_pull_refusal(config, host, api_port, initial["Id"])
+            self.cli("podman-compose", "--yes", "profile", "switch", "smoke-compose", "--slot", 1, "--persistent",
+                     config=path, timeout=75)
+            saved = self.mapped_container(host, api_port)
+            unit = saved["Name"] + ".service"
+            require(self.systemctl("is-enabled", unit) == "generated", "Quadlet is not generated")
+            require(unit in self.systemctl("list-dependencies", "--plain", "default.target"),
+                    "Quadlet is not linked to the default target")
+            self.systemctl("restart", unit)
+            self.wait_model(host, "fixture-api")
+            require(self.mapped_container(host, api_port)["Id"] != saved["Id"], "restart reused container ID")
+            # Fail after the dependency graph has been staged and replacement has begun.
+            graph["engine"]["entrypoint"] = ["/bin/false"]
+            graph["engine"]["command"] = []
+            self.write_yaml(compose, {"services": graph})
+            self.cli("podman-rollback", "--yes", "profile", "switch", "smoke-compose", "--slot", 1,
+                     "--persistent", config=path, timeout=85, expected_error="restored smoke-compose")
+            require(self.models(host) == ["fixture-api"], "rollback used the edited Compose source")
+            restored = self.mapped_container(host, api_port)
+            require(restored["Image"] == saved["Image"], "rollback changed the image")
+            self.cli("podman-stop", "--yes", "profile", "stop", "smoke-compose", config=path)
+            require(not self.healthy(host), "Podman fixture still occupies its slot")
+        finally:
+            self.stop_podman_profiles(path, "smoke-inline", "smoke-compose")
+        self.unchanged(all_pids=True)
+
+    def podman_pull_refusal(self, config, port, target, original):
+        image = f"127.0.0.1:{free_port()}/auriga/smoke:current"
+        fixture = self.dir / "podman-pull.yaml"
+        workload = {"model_id": "unused", "container_port": target, "pull_policy": "never",
+                    "inline": {"image": image}}
+        config["profiles"]["smoke-pull"] = {"backend": "podman", "podman": workload}
+        try:
+            self.write_yaml(fixture, config)
+            args = ("--yes", "profile", "switch", "smoke-pull", "--slot", 1)
+            self.cli("podman-never-missing", *args, config=fixture, expected_error="pull_policy: never")
+            self.podman("tag", PYTHON_IMAGE, image)
+            workload["pull_policy"] = "always"
+            self.write_yaml(fixture, config)
+            self.cli("podman-always-unavailable", *args, config=fixture, timeout=75, expected_error="pull.*current")
+            require(self.mapped_container(port, target, address="127.0.0.1")["Id"] == original,
+                    "pull failure stopped the occupant")
+        finally:
+            self.podman("untag", PYTHON_IMAGE, image, check=False)
+            del config["profiles"]["smoke-pull"]
 
     def catalogs(self):
         for backend in ("all", "ollama", "llama-server"):
@@ -447,6 +627,79 @@ class Smoke:
                     for row in rows if len(row) >= 10),
                 f"no measured performance row for {profile}")
 
+    def live_podman(self):
+        source = HOME / "infra/services/halogen/compose.yaml"
+        image_config = yaml.safe_load(source.read_text())["services"]["halogen"]
+        allowed = ("image", "ipc", "devices", "group_add", "ulimits", "environment", "volumes")
+        service = {key: image_config[key] for key in allowed if key in image_config}
+        # Host IPC requires no label on this workload. Avoid relabeling weights
+        # shared with the existing standalone instance.
+        service["volumes"] = [mount.removesuffix(":ro,Z") + ":ro"
+                              if mount.endswith(":ro,Z") else mount for mount in service["volumes"]]
+        external = "Qwen3.8-2b-Halogen"
+        original = self.podman("container", "inspect", "--format", "{{.Id}}", external)
+        require(self.models(8731) == [HALOGEN], "standalone Halogen is not healthy before smoke")
+        devices = list(Path("/sys/class/drm").glob("card*/device/mem_info_gtt_total"))
+        headroom = max((int(path.read_text()) - int(path.with_name("mem_info_gtt_used").read_text())
+                        for path in devices), default=0)
+        require(headroom >= 24 << 30, "insufficient reported GTT headroom for a second Halogen instance")
+        compose, cfg = self.dir / "live-halogen.yaml", self.dir / "live-podman.yaml"
+        self.write_yaml(compose, {"services": {"halogen": service}})
+        config = yaml.safe_load(self.config.read_text())
+        common = {"model_id": HALOGEN, "container_port": 8731, "health_path": "/health", "pull_policy": "never"}
+        inline, persistent = "halogen-inline-smoke", "halogen-compose-smoke"
+        config["profiles"].update({
+            inline: {"backend": "podman", "port": self.port, "type": "dense",
+                     "podman": {**common, "inline": service}},
+            persistent: {"backend": "podman", "port": self.port, "type": "dense",
+                         "podman": {**common, "compose": {"file": compose.name, "service": "halogen"}}},
+        })
+        self.write_yaml(cfg, config)
+        try:
+            self.cli("switch-live-halogen-inline", "--yes", "profile", "switch", inline, "--slot", 1,
+                     config=cfg, timeout=225)
+            self.mapped_container(self.port, 8731, ipc="host")
+            self.cli("switch-live-halogen-quadlet", "--yes", "profile", "switch", persistent, "--slot", 1,
+                     "--persistent", config=cfg, timeout=225)
+            require(self.models(self.port) == [HALOGEN], "Quadlet did not serve Halogen")
+            item = self.mapped_container(self.port, 8731, ipc="host")
+            require(any(mount["Destination"] == "/models" and not mount["RW"] for mount in item["Mounts"]),
+                    "Halogen model mount is not read-only")
+            self.halogen_vision()
+            self.cli("bench-live-halogen", "--yes", "benchmark", "run", "--profile", persistent,
+                     "--suite", "smoke", "--timeout", 120, config=cfg, timeout=180)
+            summary = json.loads((self.runs / "latest/summary.json").read_text())
+            require(len(summary) == 1 and summary[0]["success"] and summary[0]["backend"] == "podman",
+                    "expected one successful benchmark through the Podman endpoint")
+            perf = self.cli("perf-live-halogen", "show", "perf", persistent, config=cfg, timeout=240)
+            require(any(re.search(r"\b[1-9]\d*ms\b", line) and persistent in line for line in perf.splitlines()),
+                    "Halogen TTFT was not reported")
+            self.cli("switch-live-halogen-to-native", "--yes", "profile", "switch", QWEN, "--slot", 1,
+                     "--persistent", "--ctx-size", 8192, config=cfg, timeout=240)
+            self.status("ps-native-after-podman", QWEN, "llama-server")
+        finally:
+            self.stop_podman_profiles(cfg, inline, persistent)
+            require(self.podman("container", "inspect", "--format", "{{.Id}}", external) == original
+                    and self.models(8731) == [HALOGEN], "standalone Halogen was changed")
+            self.unchanged()
+
+    def halogen_vision(self):
+        def chunk(name, data):
+            return struct.pack("!I", len(data)) + name + data + struct.pack("!I", zlib.crc32(name + data))
+
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", 128, 128, 8, 2, 0, 0, 0))
+        png += chunk(b"IDAT", zlib.compress((b"\0" + b"\xf0\x0f\x0c" * 128) * 128)) + chunk(b"IEND", b"")
+        payload = {"model": HALOGEN, "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "What is the dominant color? Reply with one English color word."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}},
+        ]}], "enable_thinking": False, "temperature": 0, "max_tokens": 64}
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                                         data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            require("red" in json.load(response)["choices"][0]["message"]["content"].lower(),
+                    "Halogen did not identify a red PNG")
+
     def readers(self):
         runs = sorted(path.name for path in self.runs.iterdir()
                       if not path.is_symlink() and (path / "summary.json").is_file())
@@ -608,12 +861,19 @@ class Smoke:
         elif self.strata_dir.is_dir() and not any(self.strata_dir.iterdir()):
             self.strata_dir.rmdir()
         self.systemctl("daemon-reload")
-        self.systemctl("enable", "--now", self.unit)
+        if not self.initial_slot_active:
+            self.systemctl("disable", self.unit, check=False)
+            self.require_empty_slot()
+            require(self.systemctl("is-enabled", self.unit, check=False) == self.initial_slot_enabled,
+                    "original slot enablement was not restored")
+        else:
+            self.systemctl("enable", "--now", self.unit)
         deadline = time.monotonic() + 120
-        while time.monotonic() < deadline and not self.healthy(self.port):
+        while self.initial_slot_active and time.monotonic() < deadline and not self.healthy(self.port):
             time.sleep(1)
-        require(self.healthy(self.port) and self.healthy(self.other_port), "baseline endpoints did not recover")
-        require(self.systemctl("is-enabled", self.unit) == "enabled" and
+        require(self.healthy(self.port) == self.initial_slot_active and self.healthy(self.other_port),
+                "baseline endpoints did not recover")
+        require(self.systemctl("is-enabled", self.unit, check=False) == self.initial_slot_enabled and
                 self.systemctl("is-enabled", self.strata, check=False) in ("disabled", "not-found", ""),
                 "baseline enablement was not restored")
         for unit in (self.unit, self.strata):
@@ -623,7 +883,8 @@ class Smoke:
         for path, source in self.runtime_backup.items():
             require(source.exists() == path.exists() and
                     (not source.exists() or source.read_bytes() == path.read_bytes()), f"{path} was not restored")
-        self.status("restored-ps", QWEN, "llama-server")
+        if self.initial_slot_active:
+            self.status("restored-ps", QWEN, "llama-server")
         self.unchanged()
 
     def live(self):
@@ -641,20 +902,27 @@ class Smoke:
             self.case("SM-09 sweep CSV", lambda: self.sweep("csv"))
             self.case("SM-13 interrupt and resume", self.interrupt)
             self.case("SM-13 retry failed benchmark", self.retry_failed)
+            self.case("SM-PD-02 Halogen device, text, vision and native switch", self.live_podman)
             self.case("SM-14 named stop and daemon serve", self.daemon)
         finally:
             self.case("SM-10 restore original services", self.restore)
 
     def live_preflight(self):
         self.unchanged(all_pids=True)
-        self.status("live-preflight", QWEN, "llama-server")
+        if self.initial_slot_active:
+            self.status("live-preflight", QWEN, "llama-server")
+        else:
+            self.require_empty_slot()
+            require(self.initial_pids[self.unit] in ("", "0") and self.initial_slot_enabled in ("disabled", "not-found", ""),
+                    "empty slot 1 must not have an enabled baseline service")
         require(self.healthy(self.other_port), "the neighboring slot is not healthy")
         for unit in (self.unit, self.strata):
             path = UNIT_DIR / unit
             require(not path.is_symlink() and (not path.exists() or path.is_file()),
                     f"unexpected unit file: {path}")
-        require((self.backup / self.unit).is_file() and self.systemctl("is-enabled", self.unit) == "enabled",
-                "slot 1 must start as the enabled Qwen systemd service")
+        if self.initial_slot_active:
+            require((self.backup / self.unit).is_file() and self.initial_slot_enabled == "enabled",
+                    "occupied slot 1 must start as the enabled Qwen systemd service")
         require(self.initial_pids[self.strata] in ("", "0")
                 and self.systemctl("is-enabled", self.strata, check=False) in ("disabled", "not-found", ""),
                 "slot 1 Strata service must start inactive and disabled")
@@ -719,6 +987,7 @@ def run_smoke(args, directory):
             smoke.case("SM-11 isolated Ollama lifecycle", smoke.ollama)
             smoke.case("SM-12 download, sweep template and completions", smoke.utilities)
             smoke.case("ps watch and SIGINT", smoke.watch)
+            smoke.case("SM-PD-01 Podman Inline, Compose, Quadlet and rollback", smoke.podman_fixture)
             if args.live and baseline_ok:
                 smoke.live()
             else:

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/llamaserver"
+	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/vllm"
 	"github.com/spf13/viper"
@@ -21,6 +22,7 @@ type Profile struct {
 	AssetPath                 string
 	Port                      int
 	Flags                     []string
+	Podman                    *podman.Settings
 	Metadata
 	Diagnostics []error
 }
@@ -87,7 +89,15 @@ func List(settings *viper.Viper) []Profile {
 		default:
 			p.Port = config.ConfiguredSlotPort(settings, 1)
 		}
-		if adapter := providers[p.Backend]; adapter != nil {
+		if p.Backend == podman.Backend {
+			input, err := podman.Load(settings.ConfigFileUsed(), name)
+			p.Metadata = Metadata{Binary: "podman", BindHost: input.Address, Model: input.ModelID}
+			if err != nil {
+				p.Diagnostics = append(p.Diagnostics, fmt.Errorf("profile %q: %w", name, err))
+			} else {
+				p.Podman = &input
+			}
+		} else if adapter := providers[p.Backend]; adapter != nil {
 			var err error
 			p.Metadata, err = adapter.describe(input)
 			if err != nil {
@@ -121,7 +131,7 @@ func (p Profile) MatchesServed(id string) bool {
 	if id == "" {
 		return false
 	}
-	if p.Backend == "strata" {
+	if p.Backend == "strata" || p.Backend == podman.Backend {
 		return id == p.Model
 	}
 	for i, flag := range p.Flags {
