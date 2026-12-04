@@ -143,19 +143,16 @@ func resolvePerplexity(profile, modelFile string, withPerplexity bool) *perf.Per
 }
 
 func printPerfResults(results []perfResult) {
-	fmt.Println()
-	tbl := ui.NewTable("Performance", "PROFILE", "TYPE", "PORT", "BINARY", "SPEC", "MODEL",
+	tbl := ui.NewTable("Performance", "PROFILE", "TYPE", "PORT", "RUNTIME", "MODEL", "BINARY", "SPEC",
 		"TTFT", "PROMPT", "NO-THINK GEN", "THINK GEN", "PPL")
+	issues := ui.NewTable("Measurement issues", "PROFILE", "STATUS", "DETAIL")
 	for _, r := range results {
 		t := r.Target
-		spec := ui.ValueOrDash(t.Spec)
-		if spec != "-" {
-			spec = ui.SuccessStyle.Render(spec)
-		}
 		values := []string{ui.ValueOrDash(t.Profile), ui.ValueOrDash(t.Type), ui.FormatPort(t.Port),
-			ui.ValueOrDash(t.Binary), spec, ui.ValueOrDash(t.Model)}
+			t.Backend, ui.ValueOrDash(t.Model), ui.ValueOrDash(t.Binary), ui.ValueOrDash(t.Spec)}
 		if r.Error != "" {
 			tbl.AddRow(append(values, "-", "-", "-", "-", "-")...)
+			issues.AddRow(ui.ValueOrDash(t.Profile), "error", r.Error)
 			continue
 		}
 		tbl.AddRow(append(values, fmt.Sprintf("%dms", r.TTFT.Milliseconds()),
@@ -163,6 +160,9 @@ func printPerfResults(results []perfResult) {
 			fmtTokSRange(r.Think), fmtPerplexity(r.Perplexity))...)
 	}
 	tbl.Print()
+	if len(issues.Rows) > 0 {
+		issues.Print()
+	}
 }
 
 func fmtPerplexity(p *perf.PerplexityResult) string {

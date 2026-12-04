@@ -85,6 +85,33 @@ auriga-llama-server-8090 -p StartLimitIntervalUSec -p StartLimitBurst` returns
 
 ---
 
+## P2 - `auriga ps` layout and effective llama-server KV types
+
+**Status**: Implemented. `auriga ps` groups launch details under each slot
+and shows llama-server KV as `K/V`.
+
+**Observed on 2026-12-04**: the compact runtime tables list Halogen on `8090`
+and Qwen4 on `8091`, then Halogen's container name, publication, Quadlet, image
+reference and digest spill into separate free-form lines. Qwen4 reports
+`kv:-` in both tables despite running with a KV cache.
+
+**Where**: `internal/cli/ps/ps.go` renders Podman metadata after the instance
+table. `internal/instances/process.go` derives llama-server KV from
+`--cache-type-k` alone; it omits `--cache-type-v` and does not resolve effective
+defaults when flags are absent. The deployed Qwen4 build (`1579b025`) defaults
+both types to `f16` in `common/common.h`; the managed profile supplies neither
+override.
+
+**Acceptance**: preserve the Halogen details in a consistently aligned,
+per-instance presentation that remains readable at narrow terminal widths.
+Report the effective K and V types for llama-server, including verified engine
+defaults, explicit matching types, and mismatched types. Show an explicit
+unknown state when the running types cannot be established. Verify with a
+mixed Halogen/llama-server inventory like the live one and include a regression
+for implicit KV types and one for different K/V types.
+
+---
+
 ## P2 - `profile prune` never scans subdirectories
 
 **Observed**: `auriga profile prune --dry-run` reports "No orphaned files

@@ -100,16 +100,16 @@ func TestConfiguredProfileViews(t *testing.T) {
 		rows []string
 	}{
 		{
-			name: "When listing profiles, it should show one schema with effective ports and executables",
+			name: "When listing profiles, it should show configured ports and features in a compact table",
 			args: []string{"profile", "list"},
 			rows: []string{
-				"PROFILE BACKEND TYPE PORT SPEC REPO MODEL VISION BIN",
-				"broken llama-server dense - - - broken.gguf no /env/llama-server",
-				"dense llama-server dense 18990 mtp - Dense.gguf yes /env/llama-server",
-				"moe llama-server moe 18991 - - Model-A3B.gguf no /env/llama-server",
-				"pinned vllm moe 18994 - - weights - /opt/vllm-serve",
-				"strata strata moe 18991 - - pack - -",
-				"vllm-moe vllm moe 18991 - - weights - /opt/vllm",
+				"PROFILE RUNTIME PORT TYPE FEATURES",
+				"broken llama-server - dense -",
+				"dense llama-server 18990 dense mtp, vision",
+				"moe llama-server 18991 moe -",
+				"pinned vllm 18994 moe -",
+				"strata strata 18991 moe -",
+				"vllm-moe vllm 18991 moe -",
 			},
 		},
 		{
@@ -165,7 +165,10 @@ profiles:
 
 			var rows []string
 			for line := range strings.SplitSeq(stdout.String(), "\n") {
-				fields := strings.Fields(line)
+				if !strings.HasPrefix(line, "│") {
+					continue
+				}
+				fields := strings.Fields(strings.Trim(line, "│"))
 				if len(fields) == 0 {
 					continue
 				}

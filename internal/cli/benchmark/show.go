@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,13 +28,13 @@ Examples:
 			if len(args) > 0 {
 				run = args[0]
 			}
-			return runBenchmarkShow(run)
+			return runBenchmarkShow(cmd.OutOrStdout(), run)
 		},
 	}
 	return cmd
 }
 
-func runBenchmarkShow(run string) error {
+func runBenchmarkShow(out io.Writer, run string) error {
 	resultsDir := config.ExpandHome(viper.GetString("benchmark.results_dir"))
 	runDir := resolveRunDir(resultsDir, run)
 	if runDir == "" {
@@ -46,20 +47,19 @@ func runBenchmarkShow(run string) error {
 	}
 
 	if len(results) == 0 {
-		ui.Info("No results in this run")
-		return nil
+		return ui.Message(out, "", "No results in this run")
 	}
 
 	for i := range results {
 		results[i].Model = filepath.Base(results[i].Model)
 	}
 
-	runName := filepath.Base(runDir)
-	fmt.Printf("\n  %s  %s\n", ui.BoldStyle.Render("Run:"), runName)
-	fmt.Printf("  %s  %s\n\n", ui.BoldStyle.Render("Dir:"), runDir)
-
-	bench.PrintSummary(results)
-	return nil
+	if err := ui.PrintFields(out, "Benchmark run",
+		ui.OrderedParam{Key: "Run", Value: filepath.Base(runDir)},
+		ui.OrderedParam{Key: "Directory", Value: runDir}); err != nil {
+		return err
+	}
+	return bench.PrintSummary(out, results)
 }
 
 func resolveRunDir(resultsDir, run string) string {

@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/jparrill/auriga-cli/internal/cli/benchmark"
@@ -16,6 +17,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
+
+func init() {
+	cobra.AddTemplateFunc("aurigaHelpHeadings", styleHelpHeadings)
+}
 
 func NewRootCmd() *cobra.Command {
 	var cfgFile string
@@ -60,8 +65,26 @@ Examples:
 	cmd.AddCommand(ps.NewPsCmd())
 	cmd.AddCommand(show.NewShowCmd())
 	cmd.AddCommand(sweep.NewSweepCmd())
+	cmd.SetHelpTemplate(`{{with (or .Long .Short)}}{{aurigaHelpHeadings $.OutOrStdout (. | trimTrailingWhitespaces)}}
+
+{{end}}{{if or .Runnable .HasSubCommands}}{{aurigaHelpHeadings .OutOrStdout .UsageString}}{{end}}`)
 
 	return cmd
+}
+
+func styleHelpHeadings(out io.Writer, text string) string {
+	if !ui.IsTerminal(out) {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		switch line {
+		case "Usage:", "Aliases:", "Examples:", "Available Commands:", "Additional Commands:",
+			"Flags:", "Global Flags:", "Additional help topics:":
+			lines[i] = ui.SectionTitle(line)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func initViper(cfgFile string) error {

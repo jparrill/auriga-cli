@@ -1,12 +1,9 @@
 package ui
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"strings"
-
-	"github.com/mattn/go-runewidth"
 )
 
 type Column struct {
@@ -23,7 +20,7 @@ type Table struct {
 func NewTable(title string, headers ...string) *Table {
 	cols := make([]Column, len(headers))
 	for i, h := range headers {
-		cols[i] = Column{Header: h, Width: runewidth.StringWidth(h)}
+		cols[i] = Column{Header: h, Width: VisibleWidth(h)}
 	}
 	return &Table{Title: title, Columns: cols}
 }
@@ -34,8 +31,9 @@ func (t *Table) AddRow(values ...string) {
 		if i >= len(t.Columns) {
 			break
 		}
+		v = styleFieldValue(t.Columns[i].Header, layoutWhitespace.Replace(v))
 		row[i] = v
-		w := visibleWidth(v)
+		w := VisibleWidth(v)
 		if w > t.Columns[i].Width {
 			t.Columns[i].Width = w
 		}
@@ -48,68 +46,106 @@ func (t *Table) Print() {
 }
 
 func (t *Table) PrintTo(w io.Writer) error {
-	var out strings.Builder
-	if t.Title != "" {
-		fmt.Fprintf(&out, "\n  %s\n", BoldStyle.Render(t.Title))
-	}
+	return t.PrintWidth(w, TerminalWidth(w))
+}
 
-	totalWidth := 0
-	// Print header
-	out.WriteString("  ")
-	for i, col := range t.Columns {
-		if i > 0 {
-			out.WriteString("  ")
-			totalWidth += 2
-		}
-		hPad := col.Width - runewidth.StringWidth(col.Header)
-		if hPad < 0 {
-			hPad = 0
-		}
-		out.WriteString(col.Header + strings.Repeat(" ", hPad))
-		totalWidth += col.Width
-	}
-	out.WriteString("\n  " + strings.Repeat("─", totalWidth) + "\n")
+func (t *Table) PrintWidth(w io.Writer, width int) error {
+	return PrintPanel(w, width, t.Title, t.body(PanelBodyWidth(width)))
+}
 
-	// Print rows
+func (t *Table) Fits(width int) bool {
+	needed := 2 * max(len(t.Columns)-1, 0)
+	for _, column := range t.Columns {
+		needed += column.Width
+	}
+	if needed > width {
+		return false
+	}
 	for _, row := range t.Rows {
-		out.WriteString("  ")
-		for i, col := range t.Columns {
-			if i > 0 {
-				out.WriteString("  ")
+		for _, value := range row {
+			if strings.Contains(value, "\n") {
+				return false
 			}
-			val := row[i]
-			padding := col.Width - visibleWidth(val)
-			if padding < 0 {
-				padding = 0
-			}
-			out.WriteString(val + strings.Repeat(" ", padding))
 		}
-		out.WriteByte('\n')
 	}
-	out.WriteByte('\n')
-	_, err := io.WriteString(w, out.String())
-	return err
+	return true
 }
 
-func visibleWidth(s string) int {
-	return runewidth.StringWidth(stripANSI(s))
+func (t *Table) body(width int) string {
+	if len(t.Rows) == 0 {
+		return "No entries."
+	}
+	if t.Fits(width) {
+		return t.tabularBody(width, false)
+	}
+	if t.canWrapLastColumn(width) {
+		return t.tabularBody(width, true)
+	}
+	var blocks []string
+	for _, row := range t.Rows {
+		var fields []OrderedParam
+		for i, value := range row {
+			if value != "" {
+				fields = append(fields, OrderedParam{Key: t.Columns[i].Header, Value: value})
+			}
+		}
+		blocks = append(blocks, FieldLines(width, fields...))
+	}
+	return strings.Join(blocks, "\n\n")
 }
 
-func stripANSI(s string) string {
-	var result []byte
-	inEscape := false
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\033' {
-			inEscape = true
-			continue
-		}
-		if inEscape {
-			if s[i] == 'm' {
-				inEscape = false
-			}
-			continue
-		}
-		result = append(result, s[i])
+func (t *Table) canWrapLastColumn(width int) bool {
+	if len(t.Columns) == 0 || width-t.lastColumnOffset() < max(16, VisibleWidth(t.Columns[len(t.Columns)-1].Header)) {
+		return false
 	}
-	return string(result)
+	for _, row := range t.Rows {
+		for _, value := range row[:len(row)-1] {
+			if strings.Contains(value, "\n") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (t *Table) lastColumnOffset() int {
+	offset := 0
+	for _, col := range t.Columns[:len(t.Columns)-1] {
+		offset += col.Width + 2
+	}
+	return offset
+}
+
+func (t *Table) tabularBody(width int, wrapLast bool) string {
+	header := make([]string, len(t.Columns))
+	for i, col := range t.Columns {
+		header[i] = fieldStyle.Render(col.Header)
+	}
+	lines := []string{t.rowLine(header)}
+	for _, row := range t.Rows {
+		if !wrapLast {
+			lines = append(lines, t.rowLine(row))
+			continue
+		}
+		offset := t.lastColumnOffset()
+		index := len(row) - 1
+		parts := wrapLines(row[index], width-offset)
+		prefix := t.rowLine(row[:index])
+		lines = append(lines, prefix+strings.Repeat(" ", offset-VisibleWidth(prefix))+parts[0])
+		for _, part := range parts[1:] {
+			lines = append(lines, strings.Repeat(" ", offset)+part)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (t *Table) rowLine(row []string) string {
+	cells := make([]string, len(row))
+	for i, value := range row {
+		cells[i] = value
+		if i < len(row)-1 {
+			cells[i] = padRight(value, t.Columns[i].Width)
+		}
+	}
+	return strings.Join(cells, "  ")
 }

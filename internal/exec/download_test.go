@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jparrill/auriga-cli/internal/ui"
 )
 
 func TestFormatSize(t *testing.T) {
@@ -200,34 +202,23 @@ func TestClearLine_NoPanic(t *testing.T) {
 	clearLine(false)
 }
 
-func TestTruncateStr(t *testing.T) {
+func TestTransferProgressLine(t *testing.T) {
 	tests := []struct {
-		name   string
-		input  string
-		maxLen int
-		want   string
+		name  string
+		width int
+		bar   bool
 	}{
-		{"When string fits, it should return as-is", "short", 10, "short"},
-		{"When string equals max, it should return as-is", "exact", 5, "exact"},
-		{"When string exceeds max, it should truncate with ellipsis", "very-long-filename.gguf", 15, "very-long-fi..."},
-		{"When maxLen is very small, it should use minimum of 4", "abcdef", 2, "a..."},
-		{"When string is empty, it should return empty", "", 10, ""},
+		{"When the window is wide, it should show the progress bar and readings", 100, true},
+		{"When the window is narrow, it should keep readings without the bar", 48, false},
+		{"When the window is too narrow for the label, it should show progress first", 16, false},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := truncateStr(tt.input, tt.maxLen)
-			if got != tt.want {
-				t.Errorf("got %q, want %q", got, tt.want)
+			line := transferProgressLine(tt.width, "Downloading", "模型-very-long-model-name.gguf", 1<<20, 2<<20, 1024)
+			if ui.VisibleWidth(line) > tt.width || !strings.Contains(line, "50%") || strings.Contains(line, "█") != tt.bar {
+				t.Errorf("invalid %d-column progress: %q", tt.width, line)
 			}
 		})
-	}
-}
-
-func TestGetTermWidth_NoPanic(t *testing.T) {
-	w := getTermWidth()
-	if w <= 0 {
-		t.Errorf("When getting terminal width, it should return positive value, got %d", w)
 	}
 }
 

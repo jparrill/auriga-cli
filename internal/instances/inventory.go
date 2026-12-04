@@ -167,14 +167,16 @@ func (p Instance) ReadyEndpoint() (inference.Endpoint, error) {
 	return p.Endpoint, nil
 }
 
-// Flag accepts both forms while keeping the final occurrence, like launch flags.
-func Flag(args []string, name string) string {
+// Flag accepts both forms and returns the last occurrence across aliases.
+func Flag(args []string, names ...string) string {
 	for i := len(args) - 1; i >= 0; i-- {
-		if args[i] == name && i+1 < len(args) {
-			return args[i+1]
-		}
-		if value, ok := strings.CutPrefix(args[i], name+"="); ok {
-			return value
+		for _, name := range names {
+			if args[i] == name && i+1 < len(args) {
+				return args[i+1]
+			}
+			if value, ok := strings.CutPrefix(args[i], name+"="); ok {
+				return value
+			}
 		}
 	}
 	return ""

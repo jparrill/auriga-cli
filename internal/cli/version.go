@@ -15,8 +15,9 @@ func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print version and build info",
-		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Printf("auriga %s (commit: %s)\n", Version, Commit)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "auriga %s (commit: %s)\n", Version, Commit)
+			return err
 		},
 	}
 }

@@ -69,7 +69,7 @@ func runSweep(configPath, format string) error {
 	}
 	if len(validationErrors) > 0 {
 		for _, e := range validationErrors {
-			ui.Warn(fmt.Sprintf("  ✗ %s", e))
+			ui.Warn(fmt.Sprint(e))
 		}
 		return fmt.Errorf("validation failed: %d error(s)", len(validationErrors))
 	}

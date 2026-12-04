@@ -36,7 +36,7 @@ func SyncWith(name string, syncOne func(string) SyncResult) error {
 		if len(existing) == 0 {
 			return fmt.Errorf("profile %q not found", name)
 		}
-		fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Syncing profile:"))
+		ui.Info("Syncing profile " + ui.ModelStyle.Render(name))
 		results = []SyncResult{syncOne(name)}
 	} else {
 		results = syncAllProfiles(syncOne)
@@ -312,7 +312,7 @@ func syncAllProfiles(syncOne func(string) SyncResult) []SyncResult {
 		return nil
 	}
 
-	fmt.Printf("\n  %s\n", ui.BoldStyle.Render("Syncing profile files:"))
+	ui.Info("Syncing profile files")
 
 	var results []SyncResult
 	for name := range profiles {
@@ -344,12 +344,24 @@ func PrintSyncSummary(results []SyncResult) {
 		}
 	}
 
-	fmt.Println()
-	ui.Info(fmt.Sprintf("Summary: %d downloaded, %d already present, %d warnings, %d failed",
-		ok, skip, warn, fail))
-	if checked+restarted != 0 {
-		ui.Info(fmt.Sprintf("Podman: %d profiles checked without restart, %d restarted with updated images", checked, restarted))
+	fields := []ui.OrderedParam{
+		{Key: "Downloaded", Value: fmt.Sprint(ok)},
+		{Key: "Already present", Value: fmt.Sprint(skip)},
+		{Key: "Warnings", Value: fmt.Sprint(warn)},
+		{Key: "Failed", Value: fmt.Sprint(fail)},
 	}
+	if warn > 0 {
+		fields[2].Value = ui.WarningStyle.Render(fields[2].Value)
+	}
+	if fail > 0 {
+		fields[3].Value = ui.ErrorStyle.Render(fields[3].Value)
+	}
+	if checked+restarted != 0 {
+		fields = append(fields,
+			ui.OrderedParam{Key: "Podman checked", Value: fmt.Sprint(checked)},
+			ui.OrderedParam{Key: "Podman restarted", Value: fmt.Sprint(restarted)})
+	}
+	_ = ui.PrintFields(os.Stdout, "Sync results", fields...)
 }
 
 // RepoFilename reverses the mmproj rename that setup/create apply.

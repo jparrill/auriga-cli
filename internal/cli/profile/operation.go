@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
@@ -88,22 +89,19 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 		{Key: "Profile", Value: name}, {Key: "Backend", Value: selected.Backend},
 		{Key: "Model", Value: ui.ValueOrDash(selected.Model)}, {Key: "Mode", Value: mode},
 		{Key: "Slot", Value: strconv.Itoa(opts.Slot)}, {Key: "Port", Value: strconv.Itoa(port)},
-		{Key: "Binary", Value: ui.ValueOrDash(selected.Binary)}, {Key: "Context", Value: ui.FormatPort(contextSize)},
+		{Key: "Binary", Value: ui.ValueOrDash(selected.Binary)}, {Key: "Context", Value: ui.FormatContext(contextSize)},
 	}
 	if container != nil {
 		spec := container
-		params = append(params, ui.OrderedParam{Key: "Publication", Value: fmt.Sprintf("%s:%d → %d/tcp", spec.Address, port, spec.ContainerPort)},
+		publication := ui.FormatPublication(fmt.Sprintf("%s:%d:%d/tcp", spec.Address, port, spec.ContainerPort))
+		params = append(params, ui.OrderedParam{Key: "Publication", Value: publication},
 			ui.OrderedParam{Key: "Pull policy", Value: spec.Policy})
 		for _, member := range spec.Members {
 			params = append(params, ui.OrderedParam{Key: "Image (" + member.Name + ")", Value: member.Image})
 		}
-		if config.DryRun {
-			ui.Info(fmt.Sprintf("  Podman %s: %s:%d → %d/tcp, pull=%s", spec.Mode, spec.Address, port, spec.ContainerPort, spec.Policy))
-		}
 	}
 	if config.DryRun {
-		ui.Info(fmt.Sprintf("[dry-run] %s: %s (%s) on slot %d (port %d)", title, name, selected.Backend, opts.Slot, port))
-		return nil
+		return ui.PrintFields(os.Stdout, title+" (dry run)", params...)
 	}
 	env := managedEnvironment{profiles}
 	active, err := env.Inspect(ctx, port)
@@ -121,7 +119,11 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 			return fmt.Errorf("port %d is occupied by an unmanaged %s instance", port, active[0].Backend)
 		}
 		approved = &active[0]
-		params = append(params, ui.OrderedParam{Key: "Replacing", Value: fmt.Sprintf("%s (%s)", approved.Profile, approved.Backend)})
+		params = append([]ui.OrderedParam{
+			{Key: "Current profile", Value: ui.ModelStyle.Render(approved.Profile) + " (" + ui.RuntimeStyle.Render(approved.Backend) + ")"},
+		}, params...)
+		params = append(params, ui.OrderedParam{Key: "Impact",
+			Value: ui.WarningStyle.Render("The current instance will stop before the new profile starts.")})
 	default:
 		return fmt.Errorf("ambiguous occupants on port %d", port)
 	}

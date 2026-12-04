@@ -3,18 +3,20 @@ package ui
 import (
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestStripANSI(t *testing.T) {
 	colored := "\033[92m✓\033[0m"
-	result := stripANSI(colored)
+	result := ansi.Strip(colored)
 	if result != "✓" {
 		t.Errorf("expected '✓', got %q", result)
 	}
 }
 
 func TestStripANSI_Plain(t *testing.T) {
-	result := stripANSI("hello")
+	result := ansi.Strip("hello")
 	if result != "hello" {
 		t.Errorf("expected 'hello', got %q", result)
 	}

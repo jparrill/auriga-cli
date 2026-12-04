@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"context"
@@ -187,15 +186,11 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 		ui.Ok(fmt.Sprintf("Resuming: %d/%d already completed (%d passed)", len(completed), len(problems), skipped))
 	}
 
-	ui.Info(fmt.Sprintf("Run: %s", runDirName))
-	ui.Info(fmt.Sprintf("Model: %s", model))
-	ui.Info(fmt.Sprintf("Suite: %s (%s)", fmtSuite.Name, fmtSuite.Format))
-	ui.Info(fmt.Sprintf("Problems: %d (%d remaining)", len(problems), len(problems)-len(completed)))
-
-	fmt.Printf("\n%s\n%s — %d problems\n%s\n",
-		ui.BoldStyle.Render(strings.Repeat("═", 60)),
-		model, len(problems),
-		ui.BoldStyle.Render(strings.Repeat("═", 60)))
+	_ = ui.PrintFields(os.Stdout, "Benchmark run",
+		ui.OrderedParam{Key: "Run", Value: runDirName},
+		ui.OrderedParam{Key: "Model", Value: model},
+		ui.OrderedParam{Key: "Suite", Value: fmt.Sprintf("%s (%s)", fmtSuite.Name, fmtSuite.Format)},
+		ui.OrderedParam{Key: "Problems", Value: fmt.Sprintf("%d (%d remaining)", len(problems), len(problems)-len(completed))})
 
 	var results []Result
 	passCount := 0
@@ -214,23 +209,11 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 				} else {
 					failCount++
 				}
-				counter := ui.MutedStyle.Render(fmt.Sprintf("[%3d/%d]", i+1, len(problems)))
-				taskName := problem.TaskID
-				if len(taskName) > 30 {
-					taskName = taskName[:30]
-				}
-				dotsLen := 40 - len(taskName)
-				if dotsLen < 3 {
-					dotsLen = 3
-				}
-				dots := ui.MutedStyle.Render(strings.Repeat("·", dotsLen))
 				status := "passed"
 				if !prev.Success {
 					status = "failed"
 				}
-				fmt.Printf("  %s %s %s %s %s\n", counter, taskName, dots,
-					ui.MutedStyle.Render("SKIP"),
-					ui.MutedStyle.Render(fmt.Sprintf("(already %s)", status)))
+				ui.Info(fmt.Sprintf("[%d/%d] %s: skipped (already %s)", i+1, len(problems), problem.TaskID, status))
 				continue
 			}
 		}
@@ -250,11 +233,8 @@ func RunAll(cfg RunConfig) ([]Result, error) {
 	if total > 0 {
 		rate = float64(passCount) / float64(total) * 100
 	}
-	fmt.Printf("\n  %s %s %s %s\n",
-		ui.BoldStyle.Render(fmt.Sprintf("Done: %d/%d", total, len(problems))),
-		ui.SuccessStyle.Render(fmt.Sprintf("Pass: %d", passCount)),
-		ui.ErrorStyle.Render(fmt.Sprintf("Fail: %d", failCount)),
-		ui.AccentStyle.Render(fmt.Sprintf("Rate: %.1f%%", rate)))
+	ui.Info(fmt.Sprintf("Completed %d/%d problems: %d passed, %d failed (%.1f%% pass rate)",
+		total, len(problems), passCount, failCount, rate))
 
 	if err := saveSummary(runDir, results); err != nil {
 		return nil, err
@@ -272,17 +252,7 @@ func runSingle(model string, problem formats.Problem, suite formats.Suite, forma
 	os.MkdirAll(outputDir, 0755)
 	workDir := filepath.Join(outputDir, "project")
 
-	counter := ui.MutedStyle.Render(fmt.Sprintf("[%3d/%d]", idx, total))
-	taskName := problem.TaskID
-	if len(taskName) > 30 {
-		taskName = taskName[:30]
-	}
-	dotsLen := 40 - len(taskName)
-	if dotsLen < 3 {
-		dotsLen = 3
-	}
-	dots := ui.MutedStyle.Render(strings.Repeat("·", dotsLen))
-	fmt.Printf("  %s %s %s ", counter, taskName, dots)
+	ui.Info(fmt.Sprintf("[%d/%d] %s: running", idx, total, problem.TaskID))
 
 	var (
 		attempt          int
@@ -411,22 +381,14 @@ func runSingle(model string, problem formats.Problem, suite formats.Suite, forma
 		perfInfo = fmt.Sprintf(" [%dt %.1f tok/s]", completionTokens, genTokPerSec)
 	}
 
-	if success {
-		fmt.Printf("%s %s%s\n",
-			ui.SuccessStyle.Render("PASS"),
-			ui.MutedStyle.Render(fmt.Sprintf("%ds", totalDuration)),
-			ui.MutedStyle.Render(perfInfo))
-	} else {
-		extra := ""
+	status, extra := "passed", ""
+	if !success {
+		status = "failed"
 		if attempt > 1 {
 			extra = fmt.Sprintf(" (%d attempts)", attempt)
 		}
-		fmt.Printf("%s %s%s%s\n",
-			ui.ErrorStyle.Render("FAIL"),
-			ui.MutedStyle.Render(fmt.Sprintf("%ds", totalDuration)),
-			ui.MutedStyle.Render(perfInfo),
-			ui.MutedStyle.Render(extra))
 	}
+	ui.Info(fmt.Sprintf("[%d/%d] %s: %s in %ds%s%s", idx, total, problem.TaskID, ui.StatusText(status), totalDuration, perfInfo, extra))
 
 	return result
 }
@@ -506,20 +468,12 @@ func truncateValidationErr(s string) string {
 	return s
 }
 
-func PrintSummary(results []Result) {
-	fmt.Printf("\n%s\n", ui.BoldStyle.Render(strings.Repeat("═", 70)))
-	fmt.Printf("%s\n", ui.BoldStyle.Render("BENCHMARK RESULTS"))
-	fmt.Printf("%s\n\n", ui.BoldStyle.Render(strings.Repeat("═", 70)))
-
-	detailTbl := ui.NewTable("Per-Problem Results", "TASK", "PASS", "ATT", "TIME", "PROMPT", "GEN", "P tok/s", "G tok/s", "TTFT")
+func PrintSummary(out io.Writer, results []Result) error {
+	detailTbl := ui.NewTable("Per-problem results", "TASK", "STATUS", "ATT", "TIME", "PROMPT", "GEN", "P tok/s", "G tok/s", "TTFT")
 	for _, r := range results {
-		task := r.TaskID
-		if len(task) > 25 {
-			task = task[len(task)-25:]
-		}
-		passStr := ui.ErrorStyle.Render("FAIL")
+		passStr := "failed"
 		if r.Success {
-			passStr = ui.SuccessStyle.Render("PASS")
+			passStr = "passed"
 		}
 		promptTok := "-"
 		if r.PromptTokens > 0 {
@@ -541,14 +495,9 @@ func PrintSummary(results []Result) {
 		if r.TTFT > 0 {
 			ttftStr = fmt.Sprintf("%.0fms", r.TTFT)
 		}
-		detailTbl.AddRow(task, passStr, fmt.Sprintf("%d", r.Attempts),
+		detailTbl.AddRow(r.TaskID, passStr, fmt.Sprintf("%d", r.Attempts),
 			fmt.Sprintf("%ds", r.Duration), promptTok, genTok, pTokS, gTokS, ttftStr)
 	}
-	detailTbl.Print()
-
-	fmt.Printf("\n%s\n", ui.BoldStyle.Render("SUMMARY"))
-	fmt.Printf("%s\n\n", ui.BoldStyle.Render(strings.Repeat("─", 70)))
-
 	type modelStats struct {
 		model, suite      string
 		pass, fail, total int
@@ -597,11 +546,6 @@ func PrintSummary(results []Result) {
 		if s.total > 0 {
 			rate = float64(s.pass) / float64(s.total) * 100
 		}
-		model := s.model
-		if len(model) > 35 {
-			model = model[:35]
-		}
-
 		rateStr := fmt.Sprintf("%.1f%%", rate)
 		if rate >= 80 {
 			rateStr = ui.SuccessStyle.Render(rateStr)
@@ -622,7 +566,7 @@ func PrintSummary(results []Result) {
 			ttftStr = fmt.Sprintf("%.0fms", avg)
 		}
 
-		tbl.AddRow(s.suite, model,
+		tbl.AddRow(s.suite, s.model,
 			ui.SuccessStyle.Render(fmt.Sprintf("%d", s.pass)),
 			ui.ErrorStyle.Render(fmt.Sprintf("%d", s.fail)),
 			rateStr,
@@ -630,8 +574,6 @@ func PrintSummary(results []Result) {
 			ttftStr,
 			fmt.Sprintf("%ds", s.totalTime))
 	}
-	tbl.Print()
-
 	totalPass := 0
 	totalFail := 0
 	totalTime := 0
@@ -654,24 +596,32 @@ func PrintSummary(results []Result) {
 		overallRate = float64(totalPass) / float64(totalAll) * 100
 	}
 
-	fmt.Printf("  %s  %s  %s  %s  %s\n",
-		ui.BoldStyle.Render("Overall:"),
-		ui.SuccessStyle.Render(fmt.Sprintf("Pass: %d", totalPass)),
-		ui.ErrorStyle.Render(fmt.Sprintf("Fail: %d", totalFail)),
-		ui.AccentStyle.Render(fmt.Sprintf("Rate: %.1f%%", overallRate)),
-		ui.MutedStyle.Render(fmt.Sprintf("Time: %ds", totalTime)))
-
+	fields := []ui.OrderedParam{
+		{Key: "Passed", Value: ui.SuccessStyle.Render(fmt.Sprint(totalPass))},
+		{Key: "Failed", Value: fmt.Sprint(totalFail)},
+		{Key: "Pass rate", Value: fmt.Sprintf("%.1f%%", overallRate)},
+		{Key: "Time", Value: fmt.Sprintf("%ds", totalTime)},
+	}
+	if totalFail > 0 {
+		fields[1].Value = ui.ErrorStyle.Render(fields[1].Value)
+	}
 	if len(allGenTok) > 0 {
-		fmt.Printf("  %s  Prompt: %d tok  Gen: %d tok  Gen median: %.1f tok/s",
-			ui.BoldStyle.Render("Tokens:"),
-			totalPromptTokens, totalGenTokens, median(allGenTok))
+		fields = append(fields,
+			ui.OrderedParam{Key: "Prompt tokens", Value: fmt.Sprint(totalPromptTokens)},
+			ui.OrderedParam{Key: "Generated tokens", Value: fmt.Sprint(totalGenTokens)},
+			ui.OrderedParam{Key: "Generation median", Value: fmt.Sprintf("%.1f tok/s", median(allGenTok))})
 		if len(allPromptTok) > 0 {
-			fmt.Printf("  Prompt median: %.1f tok/s", median(allPromptTok))
+			fields = append(fields, ui.OrderedParam{Key: "Prompt median", Value: fmt.Sprintf("%.1f tok/s", median(allPromptTok))})
 		}
 		if len(allTTFT) > 0 {
-			fmt.Printf("  TTFT median: %.0fms", median(allTTFT))
+			fields = append(fields, ui.OrderedParam{Key: "TTFT median", Value: fmt.Sprintf("%.0fms", median(allTTFT))})
 		}
-		fmt.Println()
 	}
-	fmt.Println()
+	if err := ui.PrintFields(out, "Benchmark results", fields...); err != nil {
+		return err
+	}
+	if err := tbl.PrintTo(out); err != nil {
+		return err
+	}
+	return detailTbl.PrintTo(out)
 }

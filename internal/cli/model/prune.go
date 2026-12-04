@@ -243,11 +243,12 @@ func pickCandidates(candidates []pruneCandidate) ([]pruneCandidate, error) {
 	}
 
 	var selectedIdx []int
-	err := huh.NewMultiSelect[int]().
+	prompt := huh.NewMultiSelect[int]().
 		Title("Select models to delete").
 		Options(options...).
-		Value(&selectedIdx).
-		Run()
+		Value(&selectedIdx)
+	prompt.WithTheme(ui.PromptTheme())
+	err := prompt.Run()
 	if err != nil {
 		return nil, err
 	}
