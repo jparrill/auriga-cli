@@ -165,3 +165,52 @@ esac
 		})
 	}
 }
+
+func TestRecoverInactiveQuadlet(t *testing.T) {
+	for _, tt := range []struct {
+		name, unitState, existsStatus string
+		wantErr                       bool
+	}{
+		{"When a failed Quadlet has no container, it should recover its inactive registration", "failed", "1", false},
+		{"When the container reappears, it should reject the stale approval", "inactive", "0", true},
+		{"When Podman cannot check the container, it should reject the switch", "inactive", "125", true},
+		{"When systemd is activating the unit, it should leave it alone", "activating", "1", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("PATH", home+":"+os.Getenv("PATH"))
+			t.Setenv("UNIT_STATE", tt.unitState)
+			t.Setenv("EXISTS_STATUS", tt.existsStatus)
+			r := record{Port: 18090, ID: strings.Repeat("a", 24), Persistent: true, Profile: "old",
+				Images: []string{strings.Repeat("b", 64)}, Containers: []string{""}, Env: make([][][]byte, 1),
+				Spec: Spec{Endpoint: "api", Members: []Member{{Name: "api", Image: "localhost/test"}}}}
+			dir, err := r.dir()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(os.MkdirAll(dir, 0700)).To(Succeed())
+			g.Expect(r.save()).To(Succeed())
+			g.Expect(r.writeUnits(true)).To(Succeed())
+			g.Expect(r.writeUnits(false)).To(Succeed())
+			g.Expect(os.WriteFile(filepath.Join(home, "podman"), []byte(`#!/bin/sh
+test "$1 $2 $3" = "--remote=false container exists" || exit 125
+exit "$EXISTS_STATUS"
+`), 0700)).To(Succeed())
+			g.Expect(os.WriteFile(filepath.Join(home, "systemctl"), []byte(`#!/bin/sh
+case "$4" in
+  SourcePath) echo "$XDG_CONFIG_HOME/containers/systemd/${6%.service}.container" ;;
+  ActiveState) echo "$UNIT_STATE" ;;
+  *) exit 1 ;;
+esac
+`), 0700)).To(Succeed())
+			recovery, err := Recovery(t.Context(), r.ID, "")
+			if tt.wantErr {
+				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(recovery.restoreInactive).To(BeTrue())
+			}
+		})
+	}
+}
