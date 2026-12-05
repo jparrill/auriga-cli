@@ -311,7 +311,8 @@ class Smoke:
     def stop_podman_profiles(self, config, *profiles):
         status = self.cli("podman-cleanup-ps", "ps", config=config)
         for profile in profiles:
-            if any(row[:1] == [profile] for row in map(str.split, status.splitlines())):
+            if any(row.strip("│ ").startswith("Slot ") and row.strip("│ ").endswith(" · " + profile)
+                   for row in status.splitlines()):
                 self.cli(f"podman-cleanup-{profile}", "--yes", "profile", "stop", profile, config=config)
 
     def podman_fixture(self):
@@ -376,7 +377,9 @@ class Smoke:
             require(self.models(host) == ["fixture-api"], "rollback used the edited Compose source")
             restored = self.mapped_container(host, api_port)
             require(restored["Image"] == saved["Image"], "rollback changed the image")
-            self.systemctl("stop", restored["Name"] + ".service")
+            # Simulate the missing-container incident with the entire fixture graph down.
+            network, = restored["NetworkSettings"]["Networks"]
+            self.systemctl("stop", restored["Name"] + ".service", network + "-0.service", network + "-network.service")
             require(not self.healthy(host), "stopped Quadlet still serves requests")
             self.cli("podman-inactive-rollback", "--yes", "profile", "switch", "smoke-compose", "--slot", 1,
                      "--persistent", "--force", config=path, timeout=85, expected_error="restored smoke-compose")
