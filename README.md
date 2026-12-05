@@ -260,7 +260,9 @@ and speculative decoding.
 `profile switch` can replace an Auriga-managed instance regardless of provider.
 It validates the replacement and prepares recovery before stopping the
 occupant. `--force` is accepted for compatibility and does not permit stopping
-an external instance. `profile stop <name>` targets the verified running profile.
+an external instance. A stopped persistent Podman profile can be replaced even
+after its containers disappear. If the replacement fails, Auriga restores its
+boot activation without starting it. `profile stop <name>` targets the verified profile.
 
 ## Profile Sync Verification
 

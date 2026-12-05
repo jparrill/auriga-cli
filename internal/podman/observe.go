@@ -95,6 +95,34 @@ func verifiedRecord(ctx context.Context, launch, apiID string) (record, []Contai
 }
 
 func Recovery(ctx context.Context, launch, apiID string) (*Launch, error) {
+	if apiID == "" {
+		r, err := readRecord(launch)
+		if err != nil {
+			return nil, err
+		}
+		if !r.Persistent {
+			return nil, errors.New("missing API container for a nonpersistent Podman launch")
+		}
+		if err := r.verifyUnitSources(); err != nil {
+			return nil, err
+		}
+		if err := r.verifyUnits(ctx); err != nil {
+			return nil, err
+		}
+		for i := range r.Images {
+			found, err := exists(ctx, "container", r.name(i))
+			if err != nil || found {
+				return nil, fmt.Errorf("cannot confirm absence of Podman container %s", r.name(i))
+			}
+		}
+		for _, file := range r.units(false) {
+			state, err := systemctl(ctx, "show", "-p", "ActiveState", "--value", file.unit)
+			if err != nil || (state != "failed" && state != "inactive") {
+				return nil, fmt.Errorf("cannot confirm Quadlet %s is inactive", file.unit)
+			}
+		}
+		return &Launch{record: r, restoreInactive: true}, nil
+	}
 	r, containers, err := verifiedRecord(ctx, launch, apiID)
 	if err != nil {
 		return nil, err

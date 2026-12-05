@@ -29,6 +29,7 @@ var launchID = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 type Launch struct {
 	record
+	restoreInactive bool
 }
 
 type record struct {
@@ -288,6 +289,19 @@ func (l *Launch) Start(ctx context.Context) (result error) {
 
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	if l.restoreInactive {
+		// Restore boot activation, not a workload that was already down.
+		if err := l.writeUnits(true); err != nil {
+			return err
+		}
+		if err := l.writeUnits(false); err != nil {
+			return err
+		}
+		if _, err := systemctl(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		return l.verifyUnits(ctx)
+	}
 	if l.Persistent {
 		if err := l.startUnits(ctx); err != nil {
 			return err

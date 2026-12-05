@@ -376,7 +376,18 @@ class Smoke:
             require(self.models(host) == ["fixture-api"], "rollback used the edited Compose source")
             restored = self.mapped_container(host, api_port)
             require(restored["Image"] == saved["Image"], "rollback changed the image")
-            self.cli("podman-stop", "--yes", "profile", "stop", "smoke-compose", config=path)
+            self.systemctl("stop", restored["Name"] + ".service")
+            require(not self.healthy(host), "stopped Quadlet still serves requests")
+            self.cli("podman-inactive-rollback", "--yes", "profile", "switch", "smoke-compose", "--slot", 1,
+                     "--persistent", "--force", config=path, timeout=85, expected_error="restored smoke-compose")
+            require(not self.healthy(host), "rollback started the previously inactive service")
+            status = self.cli("podman-inactive-ps", "ps", config=path)
+            require(any("smoke-compose" in row and "inactive" in row for row in status.splitlines()),
+                    "rollback did not restore the inactive registration")
+            self.cli("podman-force-inactive", "--yes", "profile", "switch", "smoke-inline", "--slot", 1,
+                     "--persistent", "--force", config=path, timeout=75)
+            require(self.models(host) == ["fixture-api"], "forced replacement did not become ready")
+            self.cli("podman-stop", "--yes", "profile", "stop", "smoke-inline", config=path)
             require(not self.healthy(host), "Podman fixture still occupies its slot")
         finally:
             self.stop_podman_profiles(path, "smoke-inline", "smoke-compose")
