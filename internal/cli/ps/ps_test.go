@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jparrill/auriga-cli/internal/inference"
+	"github.com/jparrill/auriga-cli/internal/instances"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/mattn/go-runewidth"
 	. "github.com/onsi/gomega"
@@ -60,6 +62,7 @@ func TestRuntimeStatus(t *testing.T) {
 	viper.Set("llama_server.slot_1_port", 8090)
 	viper.Set("llama_server.slot_2_port", 8091)
 	const digest = "sha256:382e8296ff68fcd7deda7847a3bf4b55882d31041bec6bfb2dffe4ea9bb90de6"
+	primary, secondary, disabled, scale := 0, 1, 0.0, 0.75
 	procs := []processInfo{
 		{Component: "ollama", Status: "active", PID: "1415", Port: "11434", Model: "(idle)"},
 		{
@@ -74,6 +77,13 @@ func TestRuntimeStatus(t *testing.T) {
 			Model: "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", Port: "8091", PID: "2386672",
 			Health: "healthy", ModelType: "moe", Managed: "systemd", Unit: "auriga-llama-server-8091.service",
 			Context: 262144, KV: "f16/f16", Vision: "yes", Spec: "mtp",
+			Adapters: instances.Adapters{
+				Projector: "/models/projectors/vision.gguf", DraftFile: "/models/mtp.gguf", DraftTokens: 3,
+				LoadedLoRAs: []inference.LoRAAdapter{
+					{ID: &primary, Path: "/models/coder.gguf", Scale: &disabled},
+					{ID: &secondary, Path: "/models/reviewer.gguf", Scale: &scale},
+				},
+			},
 		},
 	}
 	for name, width := range map[string]int{
@@ -103,11 +113,38 @@ func TestRuntimeStatus(t *testing.T) {
 			g.Expect(halogen).To(ContainSubstring("0.0.0.0:8090:8731/tcp"))
 			g.Expect(halogen).To(ContainSubstring("auriga-podman-8090-example-0.service"))
 			g.Expect(qwen).NotTo(ContainSubstring("Container"))
+			g.Expect(overview).NotTo(ContainSubstring("coder.gguf"))
+			g.Expect(halogen).NotTo(ContainSubstring("vision.gguf"))
+			g.Expect(qwen).NotTo(ContainSubstring("/models/"))
+			for _, detail := range []string{"vision.gguf (projector)", "mtp · mtp.gguf · max 3 tokens",
+				"#0 coder.gguf · default scale 0", "#1 reviewer.gguf · default scale 0.75"} {
+				g.Expect(qwen).To(ContainSubstring(detail))
+			}
 			for line := range strings.SplitSeq(strings.TrimSuffix(text, "\n"), "\n") {
 				g.Expect(runewidth.StringWidth(line)).To(Equal(width), "%q", line)
 				g.Expect(line).To(MatchRegexp("[╮│╯]$"))
 			}
 		})
+	}
+}
+
+func TestLoRADetail(t *testing.T) {
+	tests := map[string]struct {
+		adapters instances.Adapters
+		want     string
+	}{
+		"When the runtime reports no adapters, it should override stale launch flags": {
+			adapters: instances.Adapters{LoadedLoRAs: []inference.LoRAAdapter{}, LaunchLoRAs: []string{"stale.gguf"}},
+			want:     "none",
+		},
+		"When only a launch flag is available, it should mark the adapter unverified": {
+			adapters: instances.Adapters{LaunchLoRAs: []string{"/models/requested.gguf"}},
+			want:     "requested.gguf (launch flag; unverified)",
+		},
+		"When the runtime does not expose adapters, it should leave the detail unknown": {want: "-"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) { NewWithT(t).Expect(loraDetail(tt.adapters)).To(Equal(tt.want)) })
 	}
 }
 

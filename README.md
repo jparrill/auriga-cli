@@ -239,12 +239,14 @@ auriga profile setup muse-glimmer --repo meta-models/Muse-Glimmer-30B-GGUF --vis
 - `dflash` — DFlash drafter configured
 - `-` — no speculative decoding
 
-For running instances, `ps` reads llama-server's process flags rather than configured
-adapters: `draft-dspark` appears as `dspark`, `draft-dflash` as `dflash`, and an
-untyped external drafter as `draft`. Both status tables use the same `DETAILS`
-order: `ctx:<tokens> kv:<type> vision:<true|false> spec:<type> draft:<filename>`.
-Unavailable values appear as `-`; the draft filename identifies the running
-external adapter, including external MTP drafters.
+For running instances, `ps` reports observed settings rather than the desired
+profile. The **Instance details** panel shows the vision projector, the
+speculative decoding mode and drafter, and the LoRA adapters. For llama-server
+it reads the projector and drafter from the running process, and the LoRA IDs
+and default scales from `/lora-adapters`. A default scale of `0` means the LoRA
+is loaded but not applied by default. If the endpoint is unavailable, adapters
+found in the launch arguments are marked unverified. `none` is a confirmed
+empty LoRA list; `-` means the runtime did not provide the detail.
 
 MTP + vision (mmproj) works on llama-server b9601+: text turns get MTP acceleration, vision turns auto-fallback.
 

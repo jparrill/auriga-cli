@@ -205,21 +205,24 @@ func observeEndpoint(ctx context.Context, p *Instance) inference.Endpoint {
 
 type llamaObserver struct{}
 
-func (p process) llamaKV() string {
-	defaultType := "unknown"
-	var environment string
+func (p process) environment() []byte {
 	if p.exactArgs {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", p.pid))
 		if err == nil {
-			environment = string(data)
-			// llama-server defaults both sides to f16 (llama.cpp common_params).
-			// A custom executable or an unreadable environment may have other defaults.
-			if strings.HasPrefix(filepath.Base(p.args[0]), "llama-server") {
-				defaultType = "f16"
-			}
+			return data
 		}
 	}
-	return llamaKVTypes(p.args, environment, defaultType)
+	return nil
+}
+
+func (p process) llamaKV(environment []byte) string {
+	defaultType := "unknown"
+	// llama-server defaults both sides to f16 (llama.cpp common_params).
+	// A custom executable or an unreadable environment may have other defaults.
+	if environment != nil && strings.HasPrefix(filepath.Base(p.args[0]), "llama-server") {
+		defaultType = "f16"
+	}
+	return llamaKVTypes(p.args, string(environment), defaultType)
 }
 
 func llamaKVTypes(args []string, environment, defaultType string) string {
@@ -302,8 +305,8 @@ func ActiveGGUFs(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("process %d: %w", proc.pid, err)
 		}
-		for _, flag := range []string{"-m", "--model", "--mmproj", "-md", "--model-draft"} {
-			if asset := Flag(proc.args, flag); asset != "" {
+		for _, flags := range [][]string{{"-m", "--model"}, {"-mm", "--mmproj"}, {"-md", "--model-draft", "--spec-draft-model"}} {
+			if asset := Flag(proc.args, flags...); asset != "" {
 				paths = append(paths, asset)
 			}
 		}
@@ -330,7 +333,7 @@ func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
 		if seen[proc.pid] {
 			continue
 		}
-		bin, model := proc.args[0], Flag(proc.args, "-m")
+		bin, model := proc.args[0], Flag(proc.args, "-m", "--model")
 		recognized := strings.HasPrefix(filepath.Base(bin), "llama-server")
 		for _, known := range knownBins {
 			recognized = recognized || (known != "" && filepath.Base(bin) == filepath.Base(known))
@@ -339,20 +342,54 @@ func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
 			continue
 		}
 		seen[proc.pid] = true
-		vision := Flag(proc.args, "--mmproj") != ""
-		spec := llamaserver.SpecLabel(Flag(proc.args, "--spec-type"))
-		if spec == "" && Flag(proc.args, "--model-draft") != "" {
-			spec = "draft"
-		}
-		port := positiveInt(Flag(proc.args, "--port"))
+		environment := proc.environment()
 		p := Instance{
-			Backend: "llama-server", PID: proc.pid, Port: port, Model: filepath.Base(model), Binary: filepath.Base(bin),
-			Context: positiveInt(Flag(proc.args, "--ctx-size")), KV: proc.llamaKV(), Vision: &vision, Spec: spec,
+			Backend: "llama-server", PID: proc.pid, Port: positiveInt(Flag(proc.args, "--port")),
+			Model: filepath.Base(model), Binary: filepath.Base(bin),
+			Context: positiveInt(Flag(proc.args, "--ctx-size")), KV: proc.llamaKV(environment),
 		}
+		readLlamaAdapterFlags(proc, string(environment), &p)
 		s.identifyDirect(ctx, &p, model)
+		if s.adapters && p.Health == "healthy" {
+			probe, cancel := context.WithTimeout(ctx, probeTimeout)
+			p.Adapters.LoadedLoRAs, _ = p.Endpoint.LoadedLoRAs(probe)
+			cancel()
+		}
 		result = append(result, p)
 	}
 	return result
+}
+
+func readLlamaAdapterFlags(proc process, environment string, p *Instance) {
+	value := func(env string, flags ...string) string {
+		if override := Flag(proc.args, flags...); override != "" {
+			return override
+		}
+		for entry := range strings.SplitSeq(environment, "\x00") {
+			if setting, ok := strings.CutPrefix(entry, env+"="); ok {
+				return setting
+			}
+		}
+		return ""
+	}
+	projector := value("LLAMA_ARG_MMPROJ", "-mm", "--mmproj")
+	draft := value("LLAMA_ARG_SPEC_DRAFT_MODEL", "-md", "--model-draft", "--spec-draft-model")
+	draftRepo := value("LLAMA_ARG_SPEC_DRAFT_HF_REPO", "--spec-draft-hf", "-hfd")
+	vision := projector != "" || value("LLAMA_ARG_MMPROJ_URL", "--mmproj-url", "-mmu") != ""
+	p.Vision = &vision
+	p.Spec = llamaserver.SpecLabel(value("LLAMA_ARG_SPEC_TYPE", "--spec-type"))
+	if p.Spec == "" && (draft != "" || draftRepo != "") {
+		p.Spec = "draft"
+	}
+	if !proc.exactArgs {
+		return
+	}
+	p.Adapters.Projector = projector
+	p.Adapters.DraftFile = draft
+	p.Adapters.DraftRepo = draftRepo
+	p.Adapters.DraftTokens = positiveInt(value("LLAMA_ARG_SPEC_DRAFT_N_MAX", "--spec-draft-n-max", "--draft-max", "--draft", "--draft-n"))
+	p.Adapters.BuiltInDraft = p.Spec == "mtp" && environment != "" && draft == "" && draftRepo == ""
+	p.Adapters.LaunchLoRAs, _ = llamaserver.LoRAPaths(proc.args)
 }
 
 func portSuffix(name, prefix string) int {

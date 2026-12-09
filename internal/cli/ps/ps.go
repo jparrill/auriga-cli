@@ -33,6 +33,7 @@ type processInfo struct {
 	Model                                  string
 	Context                                int
 	KV, Vision, Spec                       string
+	Adapters                               instances.Adapters
 	Profile                                string
 	ModelType                              string
 	Managed                                string
@@ -239,6 +240,9 @@ func printInstanceDetails(out io.Writer, width int, servers []processInfo) error
 			fields = append(fields, ui.OrderedParam{Key: "Binary", Value: s.Binary})
 		}
 		fields = append(fields,
+			ui.OrderedParam{Key: "Vision", Value: visionDetail(s)},
+			ui.OrderedParam{Key: "SD", Value: speculativeDetail(s)},
+			ui.OrderedParam{Key: "LoRA", Value: loraDetail(s.Adapters)},
 			ui.OrderedParam{Key: "Container", Value: s.Container},
 			ui.OrderedParam{Key: "Published", Value: ui.FormatPublication(s.Publication)},
 			ui.OrderedParam{Key: "Unit", Value: s.Unit},
@@ -258,10 +262,70 @@ func printInstanceDetails(out io.Writer, width int, servers []processInfo) error
 	return ui.PrintPanel(out, width, "Instance details", strings.Join(blocks, "\n\n"))
 }
 
+func visionDetail(s processInfo) string {
+	if s.Adapters.Projector != "" {
+		return filepath.Base(s.Adapters.Projector) + " (projector)"
+	}
+	switch s.Vision {
+	case "yes":
+		return "enabled"
+	case "no":
+		return "disabled"
+	default:
+		return "-"
+	}
+}
+
+func speculativeDetail(s processInfo) string {
+	if s.Spec == "" || s.Spec == "-" {
+		return "-"
+	}
+	if s.Spec == "none" {
+		return "disabled"
+	}
+	parts := []string{s.Spec}
+	switch {
+	case s.Adapters.DraftFile != "":
+		parts = append(parts, filepath.Base(s.Adapters.DraftFile))
+	case s.Adapters.DraftRepo != "":
+		parts = append(parts, s.Adapters.DraftRepo)
+	case s.Adapters.BuiltInDraft:
+		parts = append(parts, "built-in")
+	}
+	if s.Adapters.DraftTokens > 0 {
+		parts = append(parts, fmt.Sprintf("max %d tokens", s.Adapters.DraftTokens))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func loraDetail(adapters instances.Adapters) string {
+	var lines []string
+	if adapters.LoadedLoRAs != nil {
+		for _, adapter := range adapters.LoadedLoRAs {
+			line := filepath.Base(adapter.Path)
+			if adapter.ID != nil {
+				line = fmt.Sprintf("#%d %s", *adapter.ID, line)
+			}
+			if adapter.Scale != nil {
+				line += fmt.Sprintf(" · default scale %g", *adapter.Scale)
+			}
+			lines = append(lines, line)
+		}
+		if len(lines) == 0 {
+			return "none"
+		}
+		return strings.Join(lines, "\n")
+	}
+	for _, path := range adapters.LaunchLoRAs {
+		lines = append(lines, filepath.Base(path)+" (launch flag; unverified)")
+	}
+	return ui.ValueOrDash(strings.Join(lines, "\n"))
+}
+
 func gatherStatus(ctx context.Context) []processInfo {
 	procs := []processInfo{checkOllama()}
 	foundLlama := false
-	for _, instance := range instances.Observe(ctx).Instances {
+	for _, instance := range instances.ObserveWithAdapters(ctx).Instances {
 		foundLlama = foundLlama || instance.Backend == "llama-server"
 		procs = append(procs, statusRow(instance))
 	}
@@ -287,6 +351,7 @@ func statusRow(instance instances.Instance) processInfo {
 		Profile: ui.ValueOrDash(instance.Profile), ModelType: ui.ValueOrDash(instance.Type),
 		Managed: ui.ValueOrDash(instance.Management), Health: ui.ValueOrDash(instance.Health),
 		Context: instance.Context, KV: instance.KV, Vision: ui.FormatVision(instance.Vision), Spec: instance.Spec,
+		Adapters: instance.Adapters,
 	}
 }
 
