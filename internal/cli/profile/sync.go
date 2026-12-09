@@ -23,20 +23,22 @@ func newProfileSyncCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync model files and check Podman images for updates",
-		Long: `Sync profile files by downloading missing GGUFs and mmproj files.
+		Long: `Sync profile files by downloading missing model, projector, drafter and LoRA files.
 Without --name, syncs all profiles. With --name, syncs only the specified profile.
 Podman profiles pull their configured image references regardless of the
 startup pull policy. An active managed profile is restarted only when an
 image changes. An inactive profile stays stopped.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			defer cancel()
 			profiles := profilecatalog.List(viper.GetViper())
 			return modelassets.SyncWith(name, func(name string) modelassets.SyncResult {
 				for _, profile := range profiles {
 					if profile.Name == name && profile.Backend == podman.Backend {
-						return syncPodmanProfile(cmd.Context(), profile, profiles)
+						return syncPodmanProfile(ctx, profile, profiles)
 					}
 				}
-				return modelassets.SyncProfile(name)
+				return modelassets.SyncProfileContext(ctx, name)
 			})
 		},
 	}
@@ -45,8 +47,6 @@ image changes. An inactive profile stays stopped.`,
 }
 
 func syncPodmanProfile(ctx context.Context, profile profilecatalog.Profile, profiles []profilecatalog.Profile) modelassets.SyncResult {
-	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 	status, detail, err := refreshPodman(ctx, profile, profiles)
 	if err != nil {
 		status, detail = "fail", err.Error()
@@ -58,6 +58,9 @@ func syncPodmanProfile(ctx context.Context, profile profilecatalog.Profile, prof
 }
 
 func refreshPodman(ctx context.Context, profile profilecatalog.Profile, profiles []profilecatalog.Profile) (string, string, error) {
+	if err := errors.Join(profile.Diagnostics...); err != nil {
+		return "", "", err
+	}
 	if profile.Podman == nil {
 		return "", "", errors.Join(profile.Diagnostics...)
 	}

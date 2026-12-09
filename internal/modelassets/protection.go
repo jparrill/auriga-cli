@@ -9,6 +9,7 @@ import (
 
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/instances"
+	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/spf13/viper"
 )
@@ -17,7 +18,7 @@ func ConfiguredReferences() map[string]bool {
 	refs := make(map[string]bool)
 	for name := range viper.GetStringMap("profiles") {
 		key := "profiles." + name + "."
-		for _, field := range []string{"model", "mmproj", "dflash", "mtp_drafter"} {
+		for _, field := range []string{"model", "mmproj", "dflash", "mtp_drafter", "lora"} {
 			addReference(refs, viper.GetString(key+field))
 		}
 	}
@@ -61,13 +62,23 @@ func ProtectedReferences(ctx context.Context) (map[string]bool, error) {
 			}
 			continue
 		}
-		for _, field := range []string{"model", "dflash", "mtp_drafter"} {
+		for _, field := range []string{"model", "dflash", "mtp_drafter", "lora"} {
 			if file := viper.GetString(key + field); file != "" {
 				active = append(active, assetPath(ggufDir, file))
 			}
 		}
 		if file := viper.GetString(key + "mmproj"); file != "" {
 			active = append(active, assetPath(projectorDir, file), assetPath(filepath.Join(projectorDir, name), file))
+		}
+		if backend := viper.GetString(key + "backend"); backend == "" || backend == "llama-server" {
+			paths, err := llamaserver.LoRAPaths(viper.GetStringSlice(key + "flags"))
+			if err != nil {
+				return nil, fmt.Errorf("cannot inspect configured adapters of %q: %w", name, err)
+			}
+			for _, file := range paths {
+				addReference(refs, filepath.Base(file))
+				active = append(active, assetPath(ggufDir, file))
+			}
 		}
 	}
 	for _, mount := range mounts {

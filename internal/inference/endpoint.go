@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 type Endpoint struct {
 	URL, Model, Backend string
 	HealthPath          string
+	RequiredLoRA        string
 	key                 string
 }
 
@@ -275,6 +277,30 @@ func (e Endpoint) Ready(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// CheckLoadedLoRA verifies the configured adapter after the model is ready.
+func (e Endpoint) CheckLoadedLoRA(ctx context.Context) error {
+	if e.RequiredLoRA == "" {
+		return nil
+	}
+	resp, err := e.Request(ctx, http.MethodGet, "/lora-adapters", nil)
+	if err != nil {
+		return fmt.Errorf("check loaded LoRA adapters: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var adapters []struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&adapters); err != nil {
+		return fmt.Errorf("decode loaded LoRA adapters: %w", err)
+	}
+	for _, adapter := range adapters {
+		if filepath.Clean(adapter.Path) == e.RequiredLoRA {
+			return nil
+		}
+	}
+	return fmt.Errorf("expected LoRA adapter %q is not loaded", filepath.Base(e.RequiredLoRA))
 }
 
 func (e Endpoint) Wait(ctx context.Context) error {

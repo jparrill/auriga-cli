@@ -65,6 +65,17 @@ func (llamaLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
 	if err != nil {
 		return nil, err
 	}
+	adapter := r.profile.LoRA
+	if adapter.Path != "" {
+		if r.verify {
+			err = modelassets.VerifyLoRA(adapter)
+		} else {
+			_, err = modelassets.LoRAFileSize(adapter)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w — run: auriga profile sync --name %s", err, p.Name)
+		}
+	}
 	if r.verify {
 		key := "profiles." + p.Name + "."
 		repo := r.profile.Repo
@@ -105,11 +116,17 @@ func (llamaLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
 	if r.overrideFlags != nil {
 		flags = r.overrideFlags
 	}
+	if err := adapter.CheckFlags(flags); err != nil {
+		return nil, err
+	}
 	flags = profileFlagsWithVision(flags, p.MMProjFile)
 	flags = injectDrafterFlags(p.Name, p.GGUFDir, flags)
 	args := []string{"-m", p.ModelPath, "--host", "0.0.0.0", "--port", strconv.Itoa(p.Port), "--ctx-size", strconv.Itoa(r.context)}
 	if p.MMProjPath != "" {
 		args = append(args, "--mmproj", p.MMProjPath)
+	}
+	if adapter.Path != "" {
+		args = append(args, "--lora", llamaserver.LoRAArgument(adapter.Path))
 	}
 	env := []string{"AMD_VULKAN_ICD=RADV"}
 	binary := p.Binary
@@ -152,6 +169,7 @@ func prepareDirect(r launchRequest, binary string, port int, args, flags, env []
 	if err != nil {
 		return nil, err
 	}
+	endpoint.RequiredLoRA = r.profile.LoRA.Path
 	return lifecycle.DirectLaunch{
 		Profile: r.profile.Name, Binary: bin, Port: port, Args: append(args, flags...), Env: env,
 		Endpoint: endpoint, MatchesModel: r.profile.MatchesServed, Timeout: directTimeout(),

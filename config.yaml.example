@@ -48,8 +48,8 @@ profiles:
   #         HALOGEN_CTX: "32768"
   #         HALOGEN_KV_POOL_POSITIONS: "32768"
   #     # Alternatively: compose: {file: halogen.compose.yaml, service: halogen}
-  # llama-server profiles: all server flags go in 'flags' — nothing is hardcoded.
-  # Flags injected by auriga: -m <model>, --host 0.0.0.0, --port <N>, --ctx-size <N>, --mmproj <path>
+  # llama-server profiles: use 'flags' for server tuning.
+  # Auriga injects the model, bind, context and configured projector/drafter/LoRA assets.
   qwen3.6-27b:
     type: dense
     repo: unsloth/Qwen3.6-27B-GGUF
@@ -61,6 +61,16 @@ profiles:
     repo: unsloth/gemma-4-26B-A4B-it-GGUF
     model: gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
     flags: [--flash-attn, "on", --gpu-layers, "99", --metrics, --slots]
+
+  # Optional managed GGUF adapter for a native llama-server profile.
+  # qwen3.8-27b-opencode:
+  #   type: dense
+  #   repo: ggml-org/Qwen3.8-27B-GGUF
+  #   model: Qwen3.8-27B-Q8_0.gguf
+  #   lora: Qwen3.8-27B-opencode-lora-F16.gguf  # Relative to llama_server.gguf_dir.
+  #   lora_repo: harness-hub/Qwen3.8-27B-opencode-adapted-GGUF  # Omit for a local file.
+  #   ctx_size: 65536
+  #   flags: [--alias, qwen3.8-27b-opencode, --chat-template-kwargs, '{"enable_thinking": false}']
 
   # vLLM profile: uses 'backend: vllm' and 'model_dir' instead of 'model' (GGUF).
   # bin may be the native console script (~/infra/bin/vllm, deployed by

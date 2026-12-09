@@ -64,10 +64,18 @@ func TestPersistentLaunchFailureStages(t *testing.T) {
 	tests := []struct {
 		name, failure, wantError string
 		wantCalls                string
+		adapter, reported        string
 	}{
-		{"When unit installation fails, it should not start a service", "daemon-reload", "install unit", "daemon-reload"},
-		{"When systemd cannot start the unit, it should stop and disable the candidate", "start", "start unit", "daemon-reload start stop disable"},
-		{"When enablement fails after readiness, it should stop and disable the candidate", "enable", "set unit enablement", "daemon-reload start enable stop disable"},
+		{name: "When unit installation fails, it should not start a service",
+			failure: "daemon-reload", wantError: "install unit", wantCalls: "daemon-reload"},
+		{name: "When systemd cannot start the unit, it should stop and disable the candidate",
+			failure: "start", wantError: "start unit", wantCalls: "daemon-reload start stop disable"},
+		{name: "When enablement fails after readiness, it should stop and disable the candidate",
+			failure: "enable", wantError: "set unit enablement", wantCalls: "daemon-reload start enable stop disable"},
+		{name: "When the server reports a different adapter with the same filename, it should stop and disable the candidate",
+			adapter: "/models/adapted.gguf", reported: "/wrong/adapted.gguf", wantError: "expected LoRA adapter", wantCalls: "daemon-reload start stop disable"},
+		{name: "When the server reports the requested adapter, it should enable the service",
+			adapter: "/models/adapted.gguf", reported: "/models/adapted.gguf", wantCalls: "daemon-reload start enable"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -83,7 +91,11 @@ func TestPersistentLaunchFailureStages(t *testing.T) {
 printf '%s\n' "$2" >> "$CALL_LOG"
 test "$2" != "$STAGE_FAILURE"
 `), 0700)).To(Succeed())
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/lora-adapters" {
+					_, _ = fmt.Fprintf(w, `[{"path":%q,"scale":0}]`, tt.reported)
+					return
+				}
 				_, _ = fmt.Fprint(w, `{"data":[{"id":"candidate"}]}`)
 			}))
 			t.Cleanup(srv.Close)
@@ -93,10 +105,15 @@ test "$2" != "$STAGE_FAILURE"
 			g.Expect(listener.Close()).To(Succeed())
 			launch := DirectLaunch{
 				Profile: "candidate", Port: port, Binary: "/opt/vllm", Persistent: true, UnitEnabled: true,
-				Endpoint: inference.Endpoint{URL: srv.URL, Backend: "vllm"}, Timeout: 2 * time.Second,
+				Endpoint: inference.Endpoint{URL: srv.URL, Backend: "llama-server", RequiredLoRA: tt.adapter}, Timeout: 2 * time.Second,
 				MatchesModel: func(model string) bool { return model == "candidate" },
 			}
-			g.Expect(launch.Start(t.Context())).To(MatchError(ContainSubstring(tt.wantError)))
+			err = launch.Start(t.Context())
+			if tt.wantError == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+			} else {
+				g.Expect(err).To(MatchError(ContainSubstring(tt.wantError)))
+			}
 			calls, err := os.ReadFile(log)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.Join(strings.Fields(string(calls)), " ")).To(Equal(tt.wantCalls))

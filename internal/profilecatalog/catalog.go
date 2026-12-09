@@ -22,6 +22,7 @@ type Profile struct {
 	AssetPath                 string
 	Port                      int
 	Flags                     []string
+	LoRA                      config.LoRA
 	Podman                    *podman.Settings
 	Metadata
 	Diagnostics []error
@@ -73,6 +74,11 @@ func List(settings *viper.Viper) []Profile {
 		if p.Backend == "" {
 			p.Backend = "llama-server"
 		}
+		adapter, err := config.ProfileLoRA(settings, name)
+		if err != nil {
+			p.Diagnostics = append(p.Diagnostics, err)
+		}
+		p.LoRA = adapter
 		if p.Type == "" && input.Model != "" {
 			p.Type = llamaserver.ModelTypeFromName(input.Model)
 		}

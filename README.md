@@ -271,6 +271,32 @@ to a sibling `.invalid-*` file for inspection. Run sync again for a fresh downlo
 an old local revision cannot necessarily be resumed against updated upstream weights.
 Existing local files with a different SHA256 retain their warning-only behavior.
 
+### LoRA adapters
+
+Add one `lora` file relative to `llama_server.gguf_dir` on a native
+`llama-server` profile. Set `lora_repo` to the adapter's Hugging Face model
+repository, or omit it for an already provisioned local file. For example,
+with a compatible Qwen3.8-27B base GGUF:
+
+```yaml
+lora: Qwen3.8-27B-opencode-lora-F16.gguf
+lora_repo: harness-hub/Qwen3.8-27B-opencode-adapted-GGUF
+```
+
+`auriga profile sync --name <profile>` (or `auriga model ensure --profile
+<profile>`) verifies the adapter's size and SHA-256 and publishes it only
+after verification. It refuses to overwrite a different existing file.
+`profile validate` checks the local file and includes its size in the memory
+estimate. `profile serve` and `profile switch` check the asset before launch
+and require it to appear in `/lora-adapters` before reporting readiness.
+An adapter with `lora_repo` configured is checked against Hugging Face again
+before launch; omit `lora_repo` for offline use with a preverified file.
+
+Auriga passes `--lora` for the configured file. Add
+`--lora-init-without-apply` to `flags` to load it at scale zero for
+per-request selection. Existing raw `--lora` and `--lora-scaled` flags still
+work on profiles without the managed `lora` field.
+
 ## Profile Cleanup
 
 ```bash
@@ -281,7 +307,8 @@ auriga profile prune --dry-run
 auriga profile prune
 ```
 
-Scans `gguf_dir` and `mmproj_dir` for `.gguf` files not referenced by any profile's `model`, `mmproj`, `mtp_drafter`, or `dflash` fields.
+Scans `gguf_dir` and `mmproj_dir` for orphaned `.gguf` files. Configured or
+active references protect model weights, projectors, drafters, and LoRA adapters.
 
 ## Hardware
 

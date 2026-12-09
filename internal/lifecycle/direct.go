@@ -136,10 +136,12 @@ func (l DirectLaunch) wait(ctx context.Context) error {
 				last = fmt.Errorf("served model %q does not match profile %q", model, l.Profile)
 			}
 		}
-		stop()
 		if last == nil {
-			return nil
+			err := l.Endpoint.CheckLoadedLoRA(probe)
+			stop()
+			return err
 		}
+		stop()
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("readiness on port %d: %w: %v", l.Port, ctx.Err(), last)

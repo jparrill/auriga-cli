@@ -52,6 +52,30 @@ func SyncWith(name string, syncOne func(string) SyncResult) error {
 }
 
 func SyncProfile(name string) SyncResult {
+	return SyncProfileContext(context.Background(), name)
+}
+
+func SyncProfileContext(ctx context.Context, name string) SyncResult {
+	adapter, err := config.ProfileLoRA(viper.GetViper(), name)
+	if err != nil {
+		return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+	}
+	result := syncModelFiles(ctx, name)
+	if adapter.Path == "" || result.Status == "fail" {
+		return result
+	}
+	status, detail, err := syncLoRA(ctx, adapter)
+	if err != nil {
+		return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+	}
+	ui.Info(fmt.Sprintf("[%s] %s", name, detail))
+	if result.Status == "warn" || (result.Status == "ok" && status == "skip") {
+		return result
+	}
+	return SyncResult{Name: name, Status: status, Detail: detail}
+}
+
+func syncModelFiles(ctx context.Context, name string) SyncResult {
 	if strata.IsProfile(name) {
 		if _, err := strata.Resolve(name, 0); err != nil {
 			return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
@@ -166,7 +190,7 @@ func SyncProfile(name string) SyncResult {
 
 	allPresent := modelExists && mmprojExists && mtpDrafterExists && dflashExists
 	if allPresent {
-		ui.Ok(fmt.Sprintf("[%s] All files present", name))
+		ui.Ok(fmt.Sprintf("[%s] Model, projector and drafter files present", name))
 		return SyncResult{Name: name, Status: "skip", Detail: "all files present"}
 	}
 
@@ -189,8 +213,6 @@ func SyncProfile(name string) SyncResult {
 		return SyncResult{Name: name, Status: "warn", Detail: detail}
 	}
 
-	ctx := context.Background()
-
 	if !modelExists {
 		filesToDownload := []string{model}
 		if parts := SplitFiles(filepath.Base(model)); parts != nil {
@@ -209,8 +231,10 @@ func SyncProfile(name string) SyncResult {
 			if FileExists(fPath) && VerifyFile(name, f, fPath, repo, f) {
 				continue
 			}
-			if err := os.MkdirAll(filepath.Dir(fPath), 0755); err != nil {
-				return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+			if !config.DryRun {
+				if err := os.MkdirAll(filepath.Dir(fPath), 0755); err != nil {
+					return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+				}
 			}
 			url := huggingface.DownloadURL(repo, f)
 			label := fmt.Sprintf("[%s] %s", name, f)
@@ -233,8 +257,10 @@ func SyncProfile(name string) SyncResult {
 
 	if !mmprojExists {
 		profileMmprojDir := filepath.Join(mmprojDir, name)
-		if err := os.MkdirAll(profileMmprojDir, 0755); err != nil {
-			return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+		if !config.DryRun {
+			if err := os.MkdirAll(profileMmprojDir, 0755); err != nil {
+				return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+			}
 		}
 		originalName := RepoFilename(mmproj, repo)
 		url := huggingface.DownloadURL(repo, originalName)

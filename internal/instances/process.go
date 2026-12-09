@@ -298,11 +298,16 @@ func ActiveGGUFs(ctx context.Context) ([]string, error) {
 		if Flag(proc.args, "-m") == "" && Flag(proc.args, "--model") == "" {
 			return nil, fmt.Errorf("cannot determine model path of llama-server process %d", proc.pid)
 		}
+		paths, err := llamaserver.LoRAPaths(proc.args)
+		if err != nil {
+			return nil, fmt.Errorf("process %d: %w", proc.pid, err)
+		}
 		for _, flag := range []string{"-m", "--model", "--mmproj", "-md", "--model-draft"} {
-			asset := Flag(proc.args, flag)
-			if asset == "" {
-				continue
+			if asset := Flag(proc.args, flag); asset != "" {
+				paths = append(paths, asset)
 			}
+		}
+		for _, asset := range paths {
 			if !filepath.IsAbs(asset) {
 				cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", proc.pid))
 				if err != nil {

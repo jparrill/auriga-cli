@@ -15,6 +15,8 @@ func TestProtectedReferences(t *testing.T) {
 	}{
 		{"When a split model uses nested symlinks, it should protect the target of every shard", "model", "nested/model-00001-of-00002.gguf"},
 		{"When the legacy projector is a symlink, it should protect its target", "mmproj", "projector.gguf"},
+		{"When a configured LoRA is a symlink, it should protect its target", "lora", "nested/adapter.gguf"},
+		{"When a profile uses a raw LoRA flag, it should protect the adapter's symlink target", "flags", "local-adapter.gguf"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -27,7 +29,11 @@ func TestProtectedReferences(t *testing.T) {
 			g.Expect(os.WriteFile(filepath.Join(bin, "pgrep"), []byte("#!/bin/sh\nexit 1\n"), 0700)).To(Succeed())
 			viper.Set("llama_server.gguf_dir", dir)
 			viper.Set("llama_server.mmproj_dir", dir)
-			viper.Set("profiles.sample."+tt.field, tt.link)
+			if tt.field == "flags" {
+				viper.Set("profiles.sample.flags", []string{"--lora-scaled", tt.link + ":0.5"})
+			} else {
+				viper.Set("profiles.sample."+tt.field, tt.link)
+			}
 
 			parts := SplitFiles(tt.link)
 			if len(parts) == 0 {
