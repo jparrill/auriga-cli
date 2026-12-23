@@ -108,10 +108,6 @@ func syncModelFiles(ctx context.Context, name string, mismatches SyncMismatches)
 		ui.Fail(fmt.Sprintf("[%s] %v", name, err))
 		return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
 	}
-	for _, path := range templates {
-		ui.Ok(fmt.Sprintf("[%s] Jinja chat template verified: %s", name, path))
-	}
-
 	ggufDir := config.ExpandHome(viper.GetString("llama_server.gguf_dir"))
 	mmprojDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))
 
@@ -201,6 +197,10 @@ func syncModelFiles(ctx context.Context, name string, mismatches SyncMismatches)
 				dflashExists = mismatches.verify(name, dflash, dflashPath, drafterRepo, dflash)
 			}
 		}
+	}
+
+	for _, path := range templates {
+		ui.Ok(fmt.Sprintf("[%s] Verified: %s (Jinja chat template)", name, filepath.Base(path)))
 	}
 
 	allPresent := modelExists && mmprojExists && mtpDrafterExists && dflashExists

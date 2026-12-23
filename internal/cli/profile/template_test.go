@@ -1,8 +1,13 @@
 package profile
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jparrill/auriga-cli/internal/ui"
@@ -18,7 +23,7 @@ func TestProfileChatTemplateCheck(t *testing.T) {
 		wantErr     string
 	}{
 		{
-			name:  "When a relative template is a readable symlink, it should verify the existing file during sync",
+			name:  "When a relative template is a readable symlink, it should list it with the verified assets",
 			asset: "symlink",
 		},
 		{
@@ -52,7 +57,8 @@ func TestProfileChatTemplateCheck(t *testing.T) {
 			t.Setenv("TMPDIR", dir)
 			model := filepath.Join(dir, "model.gguf")
 			template := filepath.Join(dir, "chat template.jinja")
-			g.Expect(os.WriteFile(model, []byte("fixture"), 0600)).To(Succeed())
+			const modelContents = "fixture"
+			g.Expect(os.WriteFile(model, []byte(modelContents), 0600)).To(Succeed())
 			flags := []string{"--jinja", "--chat-template-file", template}
 			switch tt.asset {
 			case "symlink":
@@ -60,6 +66,18 @@ func TestProfileChatTemplateCheck(t *testing.T) {
 				g.Expect(os.WriteFile(target, []byte("{{ messages }}"), 0600)).To(Succeed())
 				g.Expect(os.Symlink(filepath.Base(target), template)).To(Succeed())
 				flags[2] = filepath.Base(template)
+				viper.Set("profiles.fixture.repo", "test/template")
+				t.Setenv("HF_TOKEN", "test-token")
+				transport := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = transport })
+				http.DefaultTransport = setupTransport(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path != "/api/models/test/template/tree/main" {
+						return nil, fmt.Errorf("unexpected request: %s", req.URL.Path)
+					}
+					metadata := fmt.Sprintf(`[{"path":"model.gguf","size":%d,"lfs":{"oid":"%x"}}]`,
+						len(modelContents), sha256.Sum256([]byte(modelContents)))
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(metadata))}, nil
+				})
 			case "empty":
 				g.Expect(os.WriteFile(template, nil, 0600)).To(Succeed())
 			case "no argument":
@@ -80,7 +98,10 @@ func TestProfileChatTemplateCheck(t *testing.T) {
 			})
 			if tt.wantErr == "" {
 				g.Expect(commandErr).NotTo(HaveOccurred())
-				g.Expect(output).To(ContainSubstring("Jinja chat template verified: " + template))
+				g.Expect(output).To(ContainSubstring(
+					"Success: [fixture] Verified: model.gguf\n" +
+						"Success: [fixture] Verified: chat template.jinja (Jinja chat template)\n"))
+				g.Expect(output).NotTo(ContainSubstring(template))
 				return
 			}
 			g.Expect(commandErr).To(MatchError(ContainSubstring(tt.wantErr)))
