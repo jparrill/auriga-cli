@@ -22,6 +22,9 @@ Go CLI for managing local inference, models, benchmarks, and parameter sweeps.
    stateful or concurrent paths, and changed-code lint. Use `make cross-linux`
    for Linux compatibility. Check the [Smoke tests](docs/smoke-tests.md) when
    command behavior, flags, deployment, or live inference changes.
+5. After validating an implementation, commit only the task's changes with
+   `git commit -s` and push the working branch before reporting completion.
+   Verify that the remote branch points to the new commit.
 
 ### Build, install, and smoke
 
