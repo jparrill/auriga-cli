@@ -37,6 +37,8 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 		rejectRange bool
 		noHash      bool
 		dryRun      bool
+		freshRetry  bool
+		badFresh    bool
 		wantStatus  string
 	}{
 		{
@@ -64,8 +66,14 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 			field: "model", model: "model.gguf", file: "model.gguf", shortReply: true, wantStatus: "fail",
 		},
 		{
-			name:  "When the local prefix belongs to another revision, it should reject the mixed file",
-			field: "model", model: "model.gguf", file: "model.gguf", prefix: "old model!", wantStatus: "fail",
+			name:  "When an older DFlash revision is shorter, it should retry with a clean download",
+			field: "dflash", model: "model.gguf", file: "drafter.gguf",
+			prefix: "old drafter", freshRetry: true, wantStatus: "ok",
+		},
+		{
+			name:  "When the clean retry also fails verification, it should leave no usable drafter",
+			field: "dflash", model: "model.gguf", file: "drafter.gguf",
+			prefix: "old drafter", freshRetry: true, badFresh: true, wantStatus: "fail",
 		},
 		{
 			name:  "When the server rejects the resume range, it should not accept an incomplete file",
@@ -168,6 +176,8 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 							status = http.StatusRequestedRangeNotSatisfiable
 							body = ""
 						}
+					} else if tt.badFresh && len(ranges) == 2 {
+						body = strings.Repeat("x", len(complete))
 					}
 				default:
 					return nil, fmt.Errorf("unexpected offline request: %s", req.URL.Path)
@@ -190,7 +200,17 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 				g.Expect(saved).To(BeEmpty())
 				return
 			}
-			g.Expect(ranges).To(Equal([]string{fmt.Sprintf("bytes=%d-", len(prefix))}))
+			expectedRanges := []string{fmt.Sprintf("bytes=%d-", len(prefix))}
+			if tt.freshRetry {
+				expectedRanges = append(expectedRanges, "")
+				saved, err := filepath.Glob(path + ".invalid-*")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(saved).To(HaveLen(1), "the mixed revision should remain available for inspection")
+				staged, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".auriga-download-*.partial"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(staged).To(BeEmpty())
+			}
+			g.Expect(ranges).To(Equal(expectedRanges))
 			if tt.wantStatus == "fail" {
 				g.Expect(result.Detail).To(ContainSubstring("verification failed"))
 				_, err := os.Stat(path)
@@ -202,9 +222,10 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 				data, err := os.ReadFile(path)
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(string(data)).To(Equal(complete))
-				g.Expect(ranges).To(Equal([]string{fmt.Sprintf("bytes=%d-", len(prefix)), ""}))
+				expectedRanges = append(expectedRanges, "")
+				g.Expect(ranges).To(Equal(expectedRanges))
 				g.Expect(SyncProfile("repair").Status).To(Equal("skip"))
-				g.Expect(ranges).To(HaveLen(2), "the repaired file should not be downloaded again")
+				g.Expect(ranges).To(Equal(expectedRanges), "the repaired file should not be downloaded again")
 				return
 			}
 			data, err := os.ReadFile(path)
@@ -212,7 +233,7 @@ func TestSyncProfileRepairsIncompleteFiles(t *testing.T) {
 			g.Expect(string(data)).To(Equal(complete))
 			g.Expect(VerifyFile("repair", tt.file, path, "test/model", tt.file)).To(BeTrue())
 			g.Expect(SyncProfile("repair").Status).To(Equal("skip"))
-			g.Expect(ranges).To(HaveLen(1), "verified files should not be downloaded again")
+			g.Expect(ranges).To(Equal(expectedRanges), "verified files should not be downloaded again")
 		})
 	}
 }

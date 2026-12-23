@@ -18,6 +18,64 @@ import (
 	"github.com/spf13/viper"
 )
 
+func TestLoadedLoRAs(t *testing.T) {
+	tests := []struct {
+		name, body string
+		status     int
+		wantErr    string
+	}{
+		{
+			name: "When the server lists adapters, it should keep their IDs and default scales",
+			body: `[{"id":0,"path":"/models/coder.gguf","scale":0},{"id":1,"path":"/models/review.gguf","scale":0.75}]`,
+		},
+		{
+			name: "When the server confirms the list is empty, it should report no adapters",
+			body: `[]`,
+		},
+		{
+			name:   "When a runtime does not expose adapters, it should report the probe failure",
+			status: http.StatusNotFound, wantErr: "HTTP 404",
+		},
+		{
+			name: "When a runtime responds without a list, it should not report an empty list",
+			body: `null`, wantErr: "expected a list",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/lora-adapters" {
+					http.NotFound(w, r)
+					return
+				}
+				if tt.status != 0 {
+					w.WriteHeader(tt.status)
+				}
+				_, _ = fmt.Fprint(w, tt.body)
+			}))
+			defer server.Close()
+			got, err := (Endpoint{URL: server.URL}).LoadedLoRAs(t.Context())
+			if tt.wantErr != "" {
+				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
+				g.Expect(got).To(BeNil())
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			if tt.body == "[]" {
+				g.Expect(got).NotTo(BeNil())
+				g.Expect(got).To(BeEmpty())
+				return
+			}
+			zeroID, oneID, zeroScale, reviewScale := 0, 1, 0.0, 0.75
+			g.Expect(got).To(Equal([]LoRAAdapter{
+				{ID: &zeroID, Path: "/models/coder.gguf", Scale: &zeroScale},
+				{ID: &oneID, Path: "/models/review.gguf", Scale: &reviewScale},
+			}))
+		})
+	}
+}
+
 func TestStrataEndpoint(t *testing.T) {
 	tests := []struct {
 		name, health, models string

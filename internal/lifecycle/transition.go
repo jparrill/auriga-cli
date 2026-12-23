@@ -116,15 +116,19 @@ func (s Slot) restoreIfVacant(ctx context.Context, previous *instances.Instance,
 
 func (s Slot) Stop(ctx context.Context, approved instances.Instance) error {
 	return withLock(ctx, s.Port, func() error {
-		current, err := s.occupant(ctx)
-		if err != nil {
-			return err
-		}
-		if !sameLaunch(&approved, current) {
-			return fmt.Errorf("occupant of port %d changed; refusing to stop it", s.Port)
-		}
-		return s.Env.Stop(ctx, *current)
+		return s.stopIfCurrent(ctx, approved)
 	})
+}
+
+func (s Slot) stopIfCurrent(ctx context.Context, approved instances.Instance) error {
+	current, err := s.occupant(ctx)
+	if err != nil {
+		return err
+	}
+	if !sameLaunch(&approved, current) {
+		return fmt.Errorf("occupant of port %d changed; refusing to stop it", s.Port)
+	}
+	return s.Env.Stop(ctx, *current)
 }
 
 // Experiment reserves the slot across all trials and restores its original occupant.

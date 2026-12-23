@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	goexec "os/exec"
+	"path"
 	"strings"
 	"time"
 
@@ -38,7 +40,15 @@ func resolveToken() string {
 }
 
 func ListFiles(repo string) ([]RepoFile, error) {
-	url := fmt.Sprintf("https://huggingface.co/api/models/%s/tree/main", repo)
+	return listFiles(repo, "")
+}
+
+func listFiles(repo, dir string) ([]RepoFile, error) {
+	apiPath := "/api/models/" + repo + "/tree/main"
+	if dir != "" {
+		apiPath += "/" + dir
+	}
+	endpoint := url.URL{Scheme: "https", Host: "huggingface.co", Path: apiPath}
 	token := resolveToken()
 
 	var lastErr error
@@ -49,7 +59,7 @@ func ListFiles(repo string) ([]RepoFile, error) {
 			time.Sleep(backoff)
 		}
 
-		req, err := http.NewRequest("GET", url, nil)
+		req, err := http.NewRequest("GET", endpoint.String(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -160,7 +170,8 @@ func ResolveDFlash(repo string) (string, int64, error) {
 }
 
 func DownloadURL(repo, filename string) string {
-	return fmt.Sprintf("https://huggingface.co/%s/resolve/main/%s", repo, filename)
+	endpoint := url.URL{Scheme: "https", Host: "huggingface.co", Path: "/" + repo + "/resolve/main/" + filename}
+	return endpoint.String()
 }
 
 func ExpectedSize(repo, filename string) (int64, error) {
@@ -177,7 +188,11 @@ func ExpectedSize(repo, filename string) (int64, error) {
 }
 
 func ExpectedHash(repo, filename string) (hash string, size int64, err error) {
-	files, err := ListFiles(repo)
+	dir := path.Dir(filename)
+	if dir == "." {
+		dir = ""
+	}
+	files, err := listFiles(repo, dir)
 	if err != nil {
 		return "", 0, err
 	}

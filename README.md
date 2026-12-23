@@ -43,7 +43,7 @@ auriga model prune                                # Interactive model cleanup (a
 auriga profile list                               # List configured profiles with port, spec, and executable
 auriga profile create <name> --repo X [--dflash]  # Create profile from HuggingFace repo
 auriga profile setup <name> --repo X [--dflash]   # Resolve + download + create profile
-auriga profile sync [--name X]                    # Download missing GGUF/mmproj/drafters
+auriga profile sync [PROFILE] [--force]           # Download missing GGUF/mmproj/drafters
 auriga profile prune [--dry-run]                  # Delete orphaned model files
 auriga profile serve <name> --slot N [--daemon]   # Start a profile in an empty slot
 auriga profile switch <name> --slot N [--persistent] # Switch to a different profile
@@ -239,12 +239,14 @@ auriga profile setup muse-glimmer --repo meta-models/Muse-Glimmer-30B-GGUF --vis
 - `dflash` — DFlash drafter configured
 - `-` — no speculative decoding
 
-For running instances, `ps` reads llama-server's process flags rather than configured
-adapters: `draft-dspark` appears as `dspark`, `draft-dflash` as `dflash`, and an
-untyped external drafter as `draft`. Both status tables use the same `DETAILS`
-order: `ctx:<tokens> kv:<type> vision:<true|false> spec:<type> draft:<filename>`.
-Unavailable values appear as `-`; the draft filename identifies the running
-external adapter, including external MTP drafters.
+For running instances, `ps` reports observed settings rather than the desired
+profile. The **Instance details** panel shows the vision projector, the
+speculative decoding mode and drafter, and the LoRA adapters. For llama-server
+it reads the projector and drafter from the running process, and the LoRA IDs
+and default scales from `/lora-adapters`. A default scale of `0` means the LoRA
+is loaded but not applied by default. If the endpoint is unavailable, adapters
+found in the launch arguments are marked unverified. `none` is a confirmed
+empty LoRA list; `-` means the runtime did not provide the detail.
 
 MTP + vision (mmproj) works on llama-server b9601+: text turns get MTP acceleration, vision turns auto-fallback.
 
@@ -269,7 +271,42 @@ drafters, then checks the downloaded size and upstream SHA256 when available.
 If verification fails, sync exits with an error and moves the invalid download
 to a sibling `.invalid-*` file for inspection. Run sync again for a fresh download;
 an old local revision cannot necessarily be resumed against updated upstream weights.
-Existing local files with a different SHA256 retain their warning-only behavior.
+After verification, interactive sync lists files with a confirmed SHA256 mismatch
+and asks once whether to replace them. Use `--force` to approve those replacements
+without a prompt; non-interactive sync without `--force` reports the warnings.
+`--name PROFILE` is also supported.
+
+Sync stages and verifies the replacements before restarting any affected
+managed `llama-server` instances. It changes only the mismatched files and keeps
+the previous files as backups. If it cannot verify an active consumer's ownership,
+it refuses the replacement. `--dry-run` previews the changes without downloading
+replacements or restarting instances.
+
+### LoRA adapters
+
+Add one `lora` file relative to `llama_server.gguf_dir` on a native
+`llama-server` profile. Set `lora_repo` to the adapter's Hugging Face model
+repository, or omit it for an already provisioned local file. For example,
+with a compatible Qwen3.8-27B base GGUF:
+
+```yaml
+lora: Qwen3.8-27B-opencode-lora-F16.gguf
+lora_repo: harness-hub/Qwen3.8-27B-opencode-adapted-GGUF
+```
+
+`auriga profile sync --name <profile>` (or `auriga model ensure --profile
+<profile>`) verifies the adapter's size and SHA-256 and publishes it only
+after verification. It refuses to overwrite a different existing file.
+`profile validate` checks the local file and includes its size in the memory
+estimate. `profile serve` and `profile switch` check the asset before launch
+and require it to appear in `/lora-adapters` before reporting readiness.
+An adapter with `lora_repo` configured is checked against Hugging Face again
+before launch; omit `lora_repo` for offline use with a preverified file.
+
+Auriga passes `--lora` for the configured file. Add
+`--lora-init-without-apply` to `flags` to load it at scale zero for
+per-request selection. Existing raw `--lora` and `--lora-scaled` flags still
+work on profiles without the managed `lora` field.
 
 ## Profile Cleanup
 
@@ -281,7 +318,8 @@ auriga profile prune --dry-run
 auriga profile prune
 ```
 
-Scans `gguf_dir` and `mmproj_dir` for `.gguf` files not referenced by any profile's `model`, `mmproj`, `mtp_drafter`, or `dflash` fields.
+Scans `gguf_dir` and `mmproj_dir` for orphaned `.gguf` files. Configured or
+active references protect model weights, projectors, drafters, and LoRA adapters.
 
 ## Hardware
 

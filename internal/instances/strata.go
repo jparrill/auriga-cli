@@ -46,6 +46,9 @@ func (strataObserver) observe(ctx context.Context, s snapshot) []Instance {
 				p.KV = Flag(args, "--kv")
 				vision := saved.Vision()
 				p.Vision = &vision
+				if visionConfig, ok := saved.Config["vision"].(map[string]any); ok {
+					p.Adapters.Projector, _ = visionConfig["mmproj"].(string)
+				}
 				probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 				if p.Endpoint.Ready(probeCtx) == nil {
 					p.Health = "healthy"

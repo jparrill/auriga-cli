@@ -45,6 +45,9 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 	if provider == nil {
 		return fmt.Errorf("profile %q has unsupported backend %q", name, selected.Backend)
 	}
+	if err := errors.Join(selected.Diagnostics...); err != nil {
+		return err
+	}
 	contextSize := opts.CtxSize
 	if contextSize <= 0 {
 		contextSize = profileCtxSize(name)
@@ -90,6 +93,9 @@ func runManagedProfile(ctx context.Context, name string, opts SwitchOpts, replac
 		{Key: "Model", Value: ui.ValueOrDash(selected.Model)}, {Key: "Mode", Value: mode},
 		{Key: "Slot", Value: strconv.Itoa(opts.Slot)}, {Key: "Port", Value: strconv.Itoa(port)},
 		{Key: "Binary", Value: ui.ValueOrDash(selected.Binary)}, {Key: "Context", Value: ui.FormatContext(contextSize)},
+	}
+	if selected.LoRA.Path != "" {
+		params = append(params, ui.OrderedParam{Key: "LoRA", Value: selected.LoRA.File})
 	}
 	if container != nil {
 		spec := container
@@ -206,6 +212,9 @@ func TuneProfile(ctx context.Context, name string, slotNumber int, run func(star
 	}
 	if selected.Backend != "llama-server" {
 		return fmt.Errorf("profile %q does not support llama-server sweep parameters", name)
+	}
+	if err := errors.Join(selected.Diagnostics...); err != nil {
+		return err
 	}
 	port := config.SlotPort(slotNumber)
 	if port > 65535 || config.SlotPort(1) == config.SlotPort(2) {

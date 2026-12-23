@@ -28,9 +28,20 @@ type Instance struct {
 	Port, PID, Context     int
 	KV, Spec               string
 	Vision                 *bool
+	Adapters               Adapters
 	Health, Management     string
 	Endpoint               inference.Endpoint
 	Owner                  *Owner
+}
+
+type Adapters struct {
+	Projector    string
+	DraftFile    string
+	DraftRepo    string
+	DraftTokens  int
+	BuiltInDraft bool
+	LoadedLoRAs  []inference.LoRAAdapter // nil when the runtime did not report a list
+	LaunchLoRAs  []string
 }
 
 // Owner is evidence of a particular local launch, not merely a matching model.
@@ -49,6 +60,7 @@ type snapshot struct {
 	profiles  []profilecatalog.Profile
 	slotPorts [2]int
 	ports     []int
+	adapters  bool
 }
 
 type observer interface {
@@ -56,9 +68,19 @@ type observer interface {
 }
 
 func Observe(ctx context.Context) Inventory {
+	return observe(ctx, false)
+}
+
+// ObserveWithAdapters includes adapter probes used by the interactive report.
+func ObserveWithAdapters(ctx context.Context) Inventory {
+	return observe(ctx, true)
+}
+
+func observe(ctx context.Context, adapters bool) Inventory {
 	settings := viper.GetViper()
 	s := snapshot{
 		profiles: profilecatalog.List(settings),
+		adapters: adapters,
 		slotPorts: [2]int{
 			config.ConfiguredSlotPort(settings, 1),
 			config.ConfiguredSlotPort(settings, 2),

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jparrill/auriga-cli/internal/config"
+	"github.com/jparrill/auriga-cli/internal/modelassets"
 	"github.com/jparrill/auriga-cli/internal/podman"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
@@ -302,6 +303,10 @@ func validateConfigSchema(profiles map[string]any) []configCheck {
 }
 
 func validateProfile(name, ggufDir string) profileValidation {
+	adapter, err := config.ProfileLoRA(viper.GetViper(), name)
+	if err != nil {
+		return profileValidation{Name: name, Type: profileType(name), Errors: []string{err.Error()}}
+	}
 	if profileBackend(name) == podman.Backend {
 		v := profileValidation{Name: name, Type: profileType(name)}
 		s, err := podman.Load(viper.ConfigFileUsed(), name)
@@ -349,6 +354,13 @@ func validateProfile(name, ggufDir string) profileValidation {
 		Type:    profileType(name),
 		CtxSize: profileCtxSize(name),
 	}
+	var adapterSize int64
+	if adapter.Path != "" {
+		adapterSize, err = modelassets.LoRAFileSize(adapter)
+		if err != nil {
+			v.Errors = append(v.Errors, err.Error())
+		}
+	}
 
 	if binOverride := viper.GetString(profileKey + ".bin"); binOverride != "" {
 		binPath := config.ExpandHome(binOverride)
@@ -384,7 +396,7 @@ func validateProfile(name, ggufDir string) profileValidation {
 	meta, err := readGGUFMeta(modelPath)
 	if err != nil {
 		v.Warnings = append(v.Warnings, fmt.Sprintf("GGUF metadata unreadable: %v", err))
-		v.TotalEst = v.ModelSize
+		v.TotalEst = v.ModelSize + adapterSize
 		return v
 	}
 
@@ -398,7 +410,7 @@ func validateProfile(name, ggufDir string) profileValidation {
 		headDim := meta.EmbdSize / meta.HeadCount
 		v.KVEst = estimateKVCache(meta.KVHeads, headDim, meta.Layers, v.CtxSize)
 	}
-	v.TotalEst = v.ModelSize + v.KVEst
+	v.TotalEst = v.ModelSize + v.KVEst + adapterSize
 
 	mmprojFile := viper.GetString(profileKey + ".mmproj")
 	mmprojDir := config.ExpandHome(viper.GetString("llama_server.mmproj_dir"))

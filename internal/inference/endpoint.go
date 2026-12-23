@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 type Endpoint struct {
 	URL, Model, Backend string
 	HealthPath          string
+	RequiredLoRA        string
 	key                 string
 }
 
@@ -275,6 +277,51 @@ func (e Endpoint) Ready(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// CheckLoadedLoRA verifies the configured adapter after the model is ready.
+func (e Endpoint) CheckLoadedLoRA(ctx context.Context) error {
+	if e.RequiredLoRA == "" {
+		return nil
+	}
+	adapters, err := e.LoadedLoRAs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, adapter := range adapters {
+		if filepath.Clean(adapter.Path) == e.RequiredLoRA {
+			return nil
+		}
+	}
+	return fmt.Errorf("expected LoRA adapter %q is not loaded", filepath.Base(e.RequiredLoRA))
+}
+
+type LoRAAdapter struct {
+	ID    *int     `json:"id"`
+	Path  string   `json:"path"`
+	Scale *float64 `json:"scale"`
+}
+
+// LoadedLoRAs reports the server's loaded adapters and their default scales.
+func (e Endpoint) LoadedLoRAs(ctx context.Context) ([]LoRAAdapter, error) {
+	resp, err := e.Request(ctx, http.MethodGet, "/lora-adapters", nil)
+	if err != nil {
+		return nil, fmt.Errorf("check loaded LoRA adapters: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var adapters []LoRAAdapter
+	if err := json.NewDecoder(resp.Body).Decode(&adapters); err != nil {
+		return nil, fmt.Errorf("decode loaded LoRA adapters: %w", err)
+	}
+	if adapters == nil {
+		return nil, fmt.Errorf("expected a list of loaded LoRA adapters")
+	}
+	for _, adapter := range adapters {
+		if adapter.Path == "" {
+			return nil, fmt.Errorf("server did not report the path of a loaded LoRA adapter")
+		}
+	}
+	return adapters, nil
 }
 
 func (e Endpoint) Wait(ctx context.Context) error {
