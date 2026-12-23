@@ -51,7 +51,7 @@ image changes. An inactive profile stays stopped.`,
 			defer cancel()
 			profiles := profilecatalog.List(viper.GetViper())
 			mismatches := make(modelassets.SyncMismatches)
-			err := modelassets.SyncWith(selection, func(name string) modelassets.SyncResult {
+			err := mismatches.SyncWith(selection, func(name string) modelassets.SyncResult {
 				for _, profile := range profiles {
 					if profile.Name == name && profile.Backend == podman.Backend {
 						return syncPodmanProfile(ctx, profile, profiles)

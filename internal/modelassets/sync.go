@@ -25,10 +25,10 @@ type SyncResult struct {
 }
 
 func Sync(name string) error {
-	return SyncWith(name, SyncProfile)
+	return SyncMismatches(nil).SyncWith(name, SyncProfile)
 }
 
-func SyncWith(name string, syncOne func(string) SyncResult) error {
+func (mismatches SyncMismatches) SyncWith(name string, syncOne func(string) SyncResult) error {
 	var results []SyncResult
 
 	if name != "" {
@@ -42,7 +42,7 @@ func SyncWith(name string, syncOne func(string) SyncResult) error {
 		results = syncAllProfiles(syncOne)
 	}
 
-	PrintSyncSummary(results)
+	printSyncSummary(results, len(mismatches))
 	for _, result := range results {
 		if result.Status == "fail" {
 			return fmt.Errorf("profile sync failed: %s: %s", result.Name, result.Detail)
@@ -356,11 +356,16 @@ func syncAllProfiles(syncOne func(string) SyncResult) []SyncResult {
 }
 
 func PrintSyncSummary(results []SyncResult) {
+	printSyncSummary(results, 0)
+}
+
+func printSyncSummary(results []SyncResult, mismatches int) {
 	if len(results) == 0 {
 		return
 	}
 
-	var ok, skip, warn, fail, checked, restarted int
+	var ok, skip, fail, checked, restarted int
+	warn := mismatches
 	for _, r := range results {
 		switch r.Status {
 		case "ok":

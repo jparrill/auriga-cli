@@ -116,11 +116,15 @@ func TestProfileSyncRefresh(t *testing.T) {
 			cmd.SetIn(strings.NewReader(""))
 			var output bytes.Buffer
 			cmd.SetOut(&output)
-			err := cmd.ExecuteContext(t.Context())
+			var syncErr error
+			summary := captureValidateOutput(t, func() {
+				syncErr = cmd.ExecuteContext(t.Context())
+			})
+			g.Expect(summary).To(MatchRegexp(`Warnings\s+1\s`), "a shared SHA256 mismatch counts as one warning")
 			if tt.wantErr != "" {
-				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
+				g.Expect(syncErr).To(MatchError(ContainSubstring(tt.wantErr)))
 			} else {
-				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(syncErr).NotTo(HaveOccurred())
 			}
 			wantDraft := oldDraft
 			if tt.download {
