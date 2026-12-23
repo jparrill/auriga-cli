@@ -282,6 +282,11 @@ the previous files as backups. If it cannot verify an active consumer's ownershi
 it refuses the replacement. `--dry-run` previews the changes without downloading
 replacements or restarting instances.
 
+For native `llama-server` profiles, sync verifies that local Jinja files
+configured with `--chat-template-file` are readable and non-empty. Correct a
+missing path in the profile configuration; the template must be provisioned
+locally. `serve` and `switch` also check the template before starting an instance.
+
 ### LoRA adapters
 
 Add one `lora` file relative to `llama_server.gguf_dir` on a native

@@ -65,6 +65,17 @@ func (llamaLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
 	if err != nil {
 		return nil, err
 	}
+	flags := p.Flags
+	if r.overrideFlags != nil {
+		flags = r.overrideFlags
+	}
+	workingDir := os.TempDir()
+	if r.persistent {
+		workingDir, _ = os.UserHomeDir()
+	}
+	if _, err := llamaserver.VerifyChatTemplates(flags, workingDir); err != nil {
+		return nil, fmt.Errorf("profile %q: %w", r.profile.Name, err)
+	}
 	adapter := r.profile.LoRA
 	if adapter.Path != "" {
 		if r.verify {
@@ -111,10 +122,6 @@ func (llamaLaunchProvider) prepare(r launchRequest) (lifecycle.Launch, error) {
 				return nil, fmt.Errorf("asset verification failed for %s — run: auriga profile sync --name %s", file.file, p.Name)
 			}
 		}
-	}
-	flags := p.Flags
-	if r.overrideFlags != nil {
-		flags = r.overrideFlags
 	}
 	if err := adapter.CheckFlags(flags); err != nil {
 		return nil, err
