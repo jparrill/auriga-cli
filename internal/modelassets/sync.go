@@ -13,6 +13,7 @@ import (
 	"github.com/jparrill/auriga-cli/internal/config"
 	"github.com/jparrill/auriga-cli/internal/exec"
 	"github.com/jparrill/auriga-cli/internal/huggingface"
+	"github.com/jparrill/auriga-cli/internal/llamaserver"
 	"github.com/jparrill/auriga-cli/internal/strata"
 	"github.com/jparrill/auriga-cli/internal/ui"
 	"github.com/spf13/viper"
@@ -99,6 +100,16 @@ func syncModelFiles(ctx context.Context, name string, mismatches SyncMismatches)
 		detail := "profile has no model configured"
 		ui.Fail(fmt.Sprintf("[%s] %s", name, detail))
 		return SyncResult{Name: name, Status: "fail", Detail: detail}
+	}
+
+	home, _ := os.UserHomeDir()
+	templates, err := llamaserver.VerifyChatTemplates(viper.GetStringSlice("profiles."+name+".flags"), home, os.TempDir())
+	if err != nil {
+		ui.Fail(fmt.Sprintf("[%s] %v", name, err))
+		return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
+	}
+	for _, path := range templates {
+		ui.Ok(fmt.Sprintf("[%s] Jinja chat template verified: %s", name, path))
 	}
 
 	ggufDir := config.ExpandHome(viper.GetString("llama_server.gguf_dir"))

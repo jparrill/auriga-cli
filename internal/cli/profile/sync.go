@@ -29,6 +29,7 @@ func newProfileSyncCmd() *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Sync model files and check Podman images for updates",
 		Long: `Sync profile files by downloading missing model, projector, drafter and LoRA files.
+Local Jinja templates configured for native llama-server profiles are verified.
 Specify a profile by name (or with --name); by default syncs all profiles.
 After verification, an interactive sync offers to replace files with a confirmed
 SHA256 mismatch. --force approves those replacements without prompting.
