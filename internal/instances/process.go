@@ -289,28 +289,50 @@ func llamaProcesses(ctx context.Context) ([]process, error) {
 
 // ActiveGGUFs discovers live assets without relying on servers answering HTTP.
 func ActiveGGUFs(ctx context.Context) ([]string, error) {
-	candidates, err := llamaProcesses(ctx)
+	byPID, err := ActiveGGUFsByPID(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var assets []string
+	for _, paths := range byPID {
+		assets = append(assets, paths...)
+	}
+	return assets, nil
+}
+
+// ActiveGGUFsByPID ties live paths to their consumers even before readiness.
+func ActiveGGUFsByPID(ctx context.Context) (map[int][]string, error) {
+	candidates, err := llamaProcesses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	assets := make(map[int][]string)
 	for _, proc := range candidates {
+		if _, seen := assets[proc.pid]; seen {
+			continue
+		}
 		if runtime.GOOS != "linux" || !proc.exactArgs {
 			return nil, fmt.Errorf("cannot inspect exact arguments of llama-server process %d", proc.pid)
 		}
-		if Flag(proc.args, "-m") == "" && Flag(proc.args, "--model") == "" {
+		environment := proc.environment()
+		if environment == nil {
+			return nil, fmt.Errorf("cannot inspect environment of llama-server process %d", proc.pid)
+		}
+		model := llamaArg(proc.args, string(environment), "LLAMA_ARG_MODEL", "-m", "--model")
+		if model == "" {
 			return nil, fmt.Errorf("cannot determine model path of llama-server process %d", proc.pid)
 		}
 		paths, err := llamaserver.LoRAPaths(proc.args)
 		if err != nil {
 			return nil, fmt.Errorf("process %d: %w", proc.pid, err)
 		}
-		for _, flags := range [][]string{{"-m", "--model"}, {"-mm", "--mmproj"}, {"-md", "--model-draft", "--spec-draft-model"}} {
-			if asset := Flag(proc.args, flags...); asset != "" {
-				paths = append(paths, asset)
-			}
-		}
+		paths = append(paths, model,
+			llamaArg(proc.args, string(environment), "LLAMA_ARG_MMPROJ", "-mm", "--mmproj"),
+			llamaArg(proc.args, string(environment), "LLAMA_ARG_SPEC_DRAFT_MODEL", "-md", "--model-draft", "--spec-draft-model"))
 		for _, asset := range paths {
+			if asset == "" {
+				continue
+			}
 			if !filepath.IsAbs(asset) {
 				cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", proc.pid))
 				if err != nil {
@@ -318,7 +340,7 @@ func ActiveGGUFs(ctx context.Context) ([]string, error) {
 				}
 				asset = filepath.Join(cwd, asset)
 			}
-			assets = append(assets, asset)
+			assets[proc.pid] = append(assets[proc.pid], asset)
 		}
 	}
 	return assets, nil
@@ -362,15 +384,7 @@ func (llamaObserver) observe(ctx context.Context, s snapshot) []Instance {
 
 func readLlamaAdapterFlags(proc process, environment string, p *Instance) {
 	value := func(env string, flags ...string) string {
-		if override := Flag(proc.args, flags...); override != "" {
-			return override
-		}
-		for entry := range strings.SplitSeq(environment, "\x00") {
-			if setting, ok := strings.CutPrefix(entry, env+"="); ok {
-				return setting
-			}
-		}
-		return ""
+		return llamaArg(proc.args, environment, env, flags...)
 	}
 	projector := value("LLAMA_ARG_MMPROJ", "-mm", "--mmproj")
 	draft := value("LLAMA_ARG_SPEC_DRAFT_MODEL", "-md", "--model-draft", "--spec-draft-model")
@@ -390,6 +404,18 @@ func readLlamaAdapterFlags(proc process, environment string, p *Instance) {
 	p.Adapters.DraftTokens = positiveInt(value("LLAMA_ARG_SPEC_DRAFT_N_MAX", "--spec-draft-n-max", "--draft-max", "--draft", "--draft-n"))
 	p.Adapters.BuiltInDraft = p.Spec == "mtp" && environment != "" && draft == "" && draftRepo == ""
 	p.Adapters.LaunchLoRAs, _ = llamaserver.LoRAPaths(proc.args)
+}
+
+func llamaArg(args []string, environment, key string, flags ...string) string {
+	if override := Flag(args, flags...); override != "" {
+		return override
+	}
+	for entry := range strings.SplitSeq(environment, "\x00") {
+		if setting, ok := strings.CutPrefix(entry, key+"="); ok {
+			return setting
+		}
+	}
+	return ""
 }
 
 func portSuffix(name, prefix string) int {

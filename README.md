@@ -43,7 +43,7 @@ auriga model prune                                # Interactive model cleanup (a
 auriga profile list                               # List configured profiles with port, spec, and executable
 auriga profile create <name> --repo X [--dflash]  # Create profile from HuggingFace repo
 auriga profile setup <name> --repo X [--dflash]   # Resolve + download + create profile
-auriga profile sync [--name X]                    # Download missing GGUF/mmproj/drafters
+auriga profile sync [PROFILE] [--force]           # Download missing GGUF/mmproj/drafters
 auriga profile prune [--dry-run]                  # Delete orphaned model files
 auriga profile serve <name> --slot N [--daemon]   # Start a profile in an empty slot
 auriga profile switch <name> --slot N [--persistent] # Switch to a different profile
@@ -271,7 +271,16 @@ drafters, then checks the downloaded size and upstream SHA256 when available.
 If verification fails, sync exits with an error and moves the invalid download
 to a sibling `.invalid-*` file for inspection. Run sync again for a fresh download;
 an old local revision cannot necessarily be resumed against updated upstream weights.
-Existing local files with a different SHA256 retain their warning-only behavior.
+After verification, interactive sync lists files with a confirmed SHA256 mismatch
+and asks once whether to replace them. Use `--force` to approve those replacements
+without a prompt; non-interactive sync without `--force` reports the warnings.
+`--name PROFILE` is also supported.
+
+Sync stages and verifies the replacements before restarting any affected
+managed `llama-server` instances. It changes only the mismatched files and keeps
+the previous files as backups. If it cannot verify an active consumer's ownership,
+it refuses the replacement. `--dry-run` previews the changes without downloading
+replacements or restarting instances.
 
 ### LoRA adapters
 

@@ -56,11 +56,15 @@ func SyncProfile(name string) SyncResult {
 }
 
 func SyncProfileContext(ctx context.Context, name string) SyncResult {
+	return SyncMismatches(nil).SyncProfile(ctx, name)
+}
+
+func (mismatches SyncMismatches) SyncProfile(ctx context.Context, name string) SyncResult {
 	adapter, err := config.ProfileLoRA(viper.GetViper(), name)
 	if err != nil {
 		return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
 	}
-	result := syncModelFiles(ctx, name)
+	result := syncModelFiles(ctx, name, mismatches)
 	if adapter.Path == "" || result.Status == "fail" {
 		return result
 	}
@@ -75,7 +79,7 @@ func SyncProfileContext(ctx context.Context, name string) SyncResult {
 	return SyncResult{Name: name, Status: status, Detail: detail}
 }
 
-func syncModelFiles(ctx context.Context, name string) SyncResult {
+func syncModelFiles(ctx context.Context, name string, mismatches SyncMismatches) SyncResult {
 	if strata.IsProfile(name) {
 		if _, err := strata.Resolve(name, 0); err != nil {
 			return SyncResult{Name: name, Status: "fail", Detail: err.Error()}
@@ -127,13 +131,13 @@ func syncModelFiles(ctx context.Context, name string) SyncResult {
 					repoFile = filepath.Join(dir, p)
 				}
 				partPath := filepath.Join(ggufDir, repoFile)
-				if !VerifyFile(name, repoFile, partPath, repo, repoFile) {
+				if !mismatches.verify(name, repoFile, partPath, repo, repoFile) {
 					modelExists = false
 					break
 				}
 			}
 		} else {
-			modelExists = VerifyFile(name, model, modelPath, repo, model)
+			modelExists = mismatches.verify(name, model, modelPath, repo, model)
 		}
 	}
 
@@ -146,10 +150,10 @@ func syncModelFiles(ctx context.Context, name string) SyncResult {
 			mmprojExists = false
 		case mmprojPath != scopedPath:
 			// A generic flat filename may belong to a different profile.
-			mmprojExists = repo != "" && verifyFileIntegrity(name, mmproj, mmprojPath, repo, RepoFilename(mmproj, repo), true) == verifiedFile
+			mmprojExists = repo != "" && verifyFileIntegrity(name, mmproj, mmprojPath, repo, RepoFilename(mmproj, repo), true, nil) == verifiedFile
 		case repo != "":
 			originalName := RepoFilename(mmproj, repo)
-			mmprojExists = VerifyFile(name, mmproj, mmprojPath, repo, originalName)
+			mmprojExists = mismatches.verify(name, mmproj, mmprojPath, repo, originalName)
 		}
 	}
 
@@ -168,7 +172,7 @@ func syncModelFiles(ctx context.Context, name string) SyncResult {
 				sourceRepo = repo
 			}
 			if sourceRepo != "" {
-				mtpDrafterExists = VerifyFile(name, mtpDrafter, drafterPath, sourceRepo, mtpDrafter)
+				mtpDrafterExists = mismatches.verify(name, mtpDrafter, drafterPath, sourceRepo, mtpDrafter)
 			}
 		}
 	}
@@ -183,7 +187,7 @@ func syncModelFiles(ctx context.Context, name string) SyncResult {
 				drafterRepo = repo
 			}
 			if drafterRepo != "" {
-				dflashExists = VerifyFile(name, dflash, dflashPath, drafterRepo, dflash)
+				dflashExists = mismatches.verify(name, dflash, dflashPath, drafterRepo, dflash)
 			}
 		}
 	}
@@ -229,7 +233,7 @@ func syncModelFiles(ctx context.Context, name string) SyncResult {
 		for _, f := range filesToDownload {
 			fPath := filepath.Join(ggufDir, f)
 			resuming := FileExists(fPath)
-			if resuming && VerifyFile(name, f, fPath, repo, f) {
+			if resuming && mismatches.verify(name, f, fPath, repo, f) {
 				continue
 			}
 			if !config.DryRun {
@@ -406,7 +410,7 @@ func RepoFilename(profileName, repo string) string {
 }
 
 func finishDownload(ctx context.Context, name, displayName, path, repo, repoFilename string, resuming bool) *SyncResult {
-	result := verifyFileIntegrity(name, displayName, path, repo, repoFilename, true)
+	result := verifyFileIntegrity(name, displayName, path, repo, repoFilename, true, nil)
 	if result == verifiedFile {
 		return nil
 	}
@@ -449,28 +453,38 @@ func quarantineDownload(path string) (string, error) {
 }
 
 func retryDownload(ctx context.Context, name, displayName, path, repo, repoFilename string) error {
-	staged, err := os.CreateTemp(filepath.Dir(path), ".auriga-download-*.partial")
+	label := fmt.Sprintf("[%s] %s", name, displayName)
+	staged, err := downloadToTemp(ctx, path, huggingface.DownloadURL(repo, repoFilename), label)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(staged.Name()) }()
-	if err := staged.Close(); err != nil {
-		return err
-	}
-	label := fmt.Sprintf("[%s] %s", name, displayName)
-	if err := exec.DownloadFile(ctx, huggingface.DownloadURL(repo, repoFilename), staged.Name(), label, exec.DownloadOpts{}); err != nil {
-		return err
-	}
-	if verifyFileIntegrity(name, displayName, staged.Name(), repo, repoFilename, true) != verifiedFile {
+	defer func() { _ = os.Remove(staged) }()
+	if verifyFileIntegrity(name, displayName, staged, repo, repoFilename, true, nil) != verifiedFile {
 		return fmt.Errorf("verification failed for %s", displayName)
 	}
-	if err := os.Link(staged.Name(), path); err != nil {
-		if os.IsExist(err) && verifyFileIntegrity(name, displayName, path, repo, repoFilename, true) == verifiedFile {
+	if err := os.Link(staged, path); err != nil {
+		if os.IsExist(err) && verifyFileIntegrity(name, displayName, path, repo, repoFilename, true, nil) == verifiedFile {
 			return nil
 		}
 		return fmt.Errorf("publish verified download: %w", err)
 	}
 	return nil
+}
+
+func downloadToTemp(ctx context.Context, path, url, label string) (string, error) {
+	file, err := os.CreateTemp(filepath.Dir(path), ".auriga-download-*.partial")
+	if err != nil {
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	if err := exec.DownloadFile(ctx, url, file.Name(), label, exec.DownloadOpts{}); err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
 }
 
 type fileVerification int
@@ -484,11 +498,15 @@ const (
 // VerifyFile rejects incomplete files but allows existing local revisions whose
 // hashes differ from the current upstream, with a warning.
 func VerifyFile(profileName, displayName, localPath, repo, repoFilename string) bool {
-	return verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename, false) != failedFileVerification
+	return SyncMismatches(nil).verify(profileName, displayName, localPath, repo, repoFilename)
+}
+
+func (mismatches SyncMismatches) verify(profileName, displayName, localPath, repo, repoFilename string) bool {
+	return verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename, false, mismatches) != failedFileVerification
 }
 
 // Downloads must match upstream, including their hash, before reporting success.
-func verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename string, strict bool) fileVerification {
+func verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename string, strict bool, mismatches SyncMismatches) fileVerification {
 	if strict && config.DryRun {
 		return verifiedFile
 	}
@@ -534,6 +552,11 @@ func verifyFileIntegrity(profileName, displayName, localPath, repo, repoFilename
 	if localHash != expectedHash {
 		ui.Warn(fmt.Sprintf("[%s] SHA256 mismatch: %s (local file differs from HuggingFace, may be a different version)",
 			profileName, displayName))
+		if mismatches != nil {
+			mismatches.record(localPath, syncMismatch{
+				repo: repo, file: repoFilename, hash: expectedHash, size: expectedSize, original: info,
+			})
+		}
 		return differentFileHash
 	}
 
